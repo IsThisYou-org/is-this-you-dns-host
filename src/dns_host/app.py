@@ -263,9 +263,22 @@ class _PayloadTooLarge(Exception):
 
 
 def _client_ip() -> str:
+    """Address used for the per-IP submission limit.
+
+    gunicorn only accepts connections from the in-container nginx, which is
+    on loopback. That nginx writes the client address into ``X-Real-IP``
+    after its real-ip module has applied ``X-Forwarded-For``. The module
+    does that only when the immediate peer is in ``trusted_proxies``. A
+    client that connects straight to nginx cannot choose the address by
+    sending either header: with no trusted proxy, ``$remote_addr`` stays the
+    TCP peer, and that is what nginx copies.
+
+    This process does not read ``X-Forwarded-For`` itself. gunicorn's peer
+    is always loopback, never the external proxy, so gating that header on
+    ``trusted_proxies`` here would collapse every client onto ``127.0.0.1``.
+    """
+
     remote = request.remote_addr or ""
-    # Gunicorn is bound to loopback and nginx overwrites X-Real-IP, so the
-    # header is only honoured from the local proxy.
     if _is_loopback(remote):
         forwarded = (request.headers.get("X-Real-IP") or "").strip()
         if forwarded:

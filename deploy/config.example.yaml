@@ -73,8 +73,20 @@ max_body_bytes: 1048576
 max_rrsets: 2000
 max_names: 1000
 max_rdata_bytes: 4096
+# Resource records in one upload. Each rrdatas entry counts, including
+# RRSIG. A missing key uses 50. Checked before DNSSEC and parent lookups.
+max_records: 50
+# Per source IP. 0 disables the count.
 rate_limit_requests: 30
 rate_limit_window_seconds: 60
+# How often one zone name may be submitted. 0 disables.
+zone_update_limit: 10
+zone_update_window_seconds: 600
+# How often submissions under one parent zone are accepted, after the
+# parent walk and before signature checks. 0 disables. Distinct from
+# apexes_per_parent_per_day (distinct apexes per UTC day, default 0).
+parent_submit_limit: 30
+parent_submit_window_seconds: 60
 parent_query_budget: 15
 parent_query_window_seconds: 60
 # YAML boolean (`true` or `false`). A quoted string or a number is rejected.

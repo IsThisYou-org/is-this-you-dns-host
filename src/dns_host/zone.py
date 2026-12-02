@@ -163,6 +163,31 @@ def document_to_zone(apex: dns.name.Name, document: dict) -> ParsedZone:
     return parsed
 
 
+def submitted_record_count(body: object) -> int | None:
+    """How many resource records the upload contains.
+
+    Each ``rrdatas`` entry is one RR, including ``RRSIG``. An RRset is the
+    wrong measure: one set can hold any number of records, and those records
+    are what the service would parse, store, and serve. Returns None when
+    the body is not a zone document, so the parser can report the structural
+    error. The count does not parse rdata or check signatures.
+    """
+
+    if not isinstance(body, dict):
+        return None
+    rrsets = body.get("rrsets")
+    if not isinstance(rrsets, list):
+        return None
+    total = 0
+    for item in rrsets:
+        if not isinstance(item, dict):
+            continue
+        rrdatas = item.get("rrdatas")
+        if isinstance(rrdatas, list):
+            total += len(rrdatas)
+    return total
+
+
 def parse_upload(body: dict, url_apex: dns.name.Name) -> ParsedZone:
     if not isinstance(body, dict):
         raise ApiError(400, "bad_request", "JSON body must be an object")

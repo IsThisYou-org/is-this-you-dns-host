@@ -93,6 +93,65 @@ jobs:
             printf '%s\n' "$health_out"
             exit 1
           fi
+          echo "---- submission limits ----"
+          docker exec -i dns-host-ci python3 - <<'PY'
+          import json
+          import urllib.error
+          import urllib.request
+
+          def post(apex, body):
+              data = json.dumps(body).encode()
+              request = urllib.request.Request(
+                  "http://127.0.0.1/api/v1/zones/" + apex,
+                  data=data,
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=5) as response:
+                      return response.status, response.read()
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read()
+
+          records = ['"item-%d"' % index for index in range(51)]
+          oversized = {
+              "kind": "dnsauth#signedZone",
+              "apex": "too-big.example.",
+              "rrsets": [{
+                  "kind": "dns#resourceRecordSet",
+                  "name": "too-big.example.",
+                  "type": "TXT",
+                  "ttl": 300,
+                  "rrdatas": records,
+              }],
+          }
+          status, payload = post("too-big.example", oversized)
+          parsed = json.loads(payload)
+          if (status != 413 or parsed.get("error") != "zone_too_big"
+                  or "too big" not in parsed.get("message", "")):
+              raise SystemExit(
+                  "oversized zone was not rejected early: %s %r" %
+                  (status, payload))
+
+          small = {
+              "kind": "dnsauth#signedZone",
+              "apex": "rate.example.",
+              "rrsets": [],
+          }
+          saw_other = False
+          limited = None
+          for _ in range(40):
+              status, payload = post("rate.example", small)
+              if status == 429:
+                  limited = json.loads(payload)
+                  break
+              saw_other = True
+          else:
+              raise SystemExit("rate limit did not trigger")
+          if not saw_other or limited.get("error") != "rate_limited":
+              raise SystemExit("unexpected rate-limit response: %r" %
+                               (limited, ))
+          PY
           docker exec dns-host-ci sh -c 'ps w | grep -E "[n]ginx|[n]sd|[g]unicorn|[s]yslogd|[c]ontroller|[u]dp_service|[a]xfr_service|[c]rond"'
           readonly=$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' dns-host-ci)
           test "$readonly" = "true"
