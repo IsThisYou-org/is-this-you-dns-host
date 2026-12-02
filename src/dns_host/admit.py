@@ -149,10 +149,10 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
 
 
 def _reject_oversized_zone(body, settings) -> None:
-    """Refuse a zone with more than ``max_records`` RRs.
+    """Refuse a zone with more than ``max_records`` data RRs.
 
-    The count is the number of ``rrdatas`` entries. It runs before rdata
-    parsing, DNSSEC validation, and parent lookups.
+    ``RRSIG``, ``NSEC``, and ``NSEC3`` are not counted. ``DNSKEY`` is. The
+    check runs before rdata parsing, DNSSEC validation, and parent lookups.
     """
 
     count = submitted_record_count(body)

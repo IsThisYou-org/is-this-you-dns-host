@@ -62,7 +62,7 @@ _COUNT_MAX = 1000000
 
 # 0 disables rate_limit_requests, parent_query_budget,
 # apexes_per_parent_per_day, zone_update_limit, and parent_submit_limit.
-# max_records stays at least 1. A missing max_records is 50.
+# max_records stays at least 1. A missing max_records is 100.
 _INT_FIELDS: dict[str, tuple[int, int, int]] = {
     "gunicorn_workers": (3, 1, 1024),
     "axfr_children": (5, 1, 1024),
@@ -71,7 +71,7 @@ _INT_FIELDS: dict[str, tuple[int, int, int]] = {
     "max_rrsets": (2000, 1, _COUNT_MAX),
     "max_names": (1000, 1, _COUNT_MAX),
     "max_rdata_bytes": (4096, 1, 65535),
-    "max_records": (50, 1, _COUNT_MAX),
+    "max_records": (100, 1, _COUNT_MAX),
     "rate_limit_requests": (30, 0, _COUNT_MAX),
     "rate_limit_window_seconds": (60, 1, _TIME_MAX),
     "zone_update_limit": (10, 0, _COUNT_MAX),
@@ -365,7 +365,7 @@ class Settings:
     max_rrsets: int = 2000
     max_names: int = 1000
     max_rdata_bytes: int = 4096
-    max_records: int = 50
+    max_records: int = 100
     rate_limit_requests: int = 30
     rate_limit_window_seconds: int = 60
     zone_update_limit: int = 10

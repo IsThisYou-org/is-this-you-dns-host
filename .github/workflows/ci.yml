@@ -113,7 +113,7 @@ jobs:
               except urllib.error.HTTPError as exc:
                   return exc.code, exc.read()
 
-          records = ['"item-%d"' % index for index in range(51)]
+          records = ['"item-%d"' % index for index in range(101)]
           oversized = {
               "kind": "dnsauth#signedZone",
               "apex": "too-big.example.",

@@ -23,10 +23,20 @@ def _txt_zone(count: int, apex: str = "user.example.") -> dict:
     }
 
 
+def _rrset(name: str, rdtype: str, count: int) -> dict:
+    return {
+        "kind": "dns#resourceRecordSet",
+        "name": name,
+        "type": rdtype,
+        "ttl": 300,
+        "rrdatas": [f'"item-{index}"' for index in range(count)],
+    }
+
+
 def test_missing_limits_use_the_built_in_defaults():
     loaded = Settings.from_mapping({})
     bare = Settings()
-    assert loaded.max_records == bare.max_records == 50
+    assert loaded.max_records == bare.max_records == 100
     assert loaded.zone_update_limit == bare.zone_update_limit == 10
     assert loaded.zone_update_window_seconds == 600
     assert loaded.parent_submit_limit == 30
@@ -34,22 +44,43 @@ def test_missing_limits_use_the_built_in_defaults():
     assert loaded.rate_limit_requests == 30
     assert loaded.rate_limit_window_seconds == 60
     assert loaded.apexes_per_parent_per_day == 0
-    assert Settings.from_mapping({"max_records": None}).max_records == 50
-    assert Settings.from_mapping({"max_records": ""}).max_records == 50
+    assert Settings.from_mapping({"max_records": None}).max_records == 100
+    assert Settings.from_mapping({"max_records": ""}).max_records == 100
+
+
+def test_record_count_skips_generated_dnssec_and_keeps_dnskey():
+    body = {
+        "rrsets": [
+            _rrset("user.example.", "TXT", 2),
+            _rrset("user.example.", "DNSKEY", 2),
+            _rrset("user.example.", "NSEC3PARAM", 1),
+            _rrset("user.example.", "RRSIG", 9),
+            _rrset("user.example.", "nsec", 3),
+            _rrset("user.example.", "NSEC3", 4),
+            _rrset("user.example.", "TYPE46", 5),
+            _rrset("user.example.", "47", 6),
+        ],
+    }
+    # TXT, DNSKEY, and NSEC3PARAM. RRSIG, NSEC, NSEC3, TYPE46, and "47" are out.
+    assert submitted_record_count(body) == 5
 
 
 def test_a_normal_signed_zone_fits_under_the_default_cap(env):
-    count = submitted_record_count(env.lab.zone())
-    assert count is not None and count <= 50
-    response = post(env, env.lab.zone())
+    zone = env.lab.zone()
+    count = submitted_record_count(zone)
+    raw = sum(len(item["rrdatas"]) for item in zone["rrsets"])
+    assert count is not None and count < raw
+    assert count <= 100
+    assert any(item["type"] == "DNSKEY" for item in zone["rrsets"])
+    response = post(env, zone)
     assert response.status_code == 201, response.get_json()
 
 
 def test_oversized_zone_is_rejected_before_validation(env, monkeypatch):
-    """One RRset of 51 records is too big before parse or DNSSEC.
+    """One RRset of data records over the cap is too big before parse or DNSSEC.
 
-    ``max_rrsets`` would still allow that single set. The record count is
-    what rejects it, and nothing after the count is allowed to run.
+    ``max_rrsets`` would still allow that single set. The data-record count
+    is what rejects it, and nothing after the count is allowed to run.
     """
 
     def explode(*_args, **_kwargs):
@@ -60,12 +91,46 @@ def test_oversized_zone_is_rejected_before_validation(env, monkeypatch):
     monkeypatch.setattr("dns_host.admit.parent_checks", explode)
     monkeypatch.setattr("dns_host.admit.verify_signatures", explode)
     monkeypatch.setattr("dns_host.admit.Catalog.load", explode)
-    response = post(env, _txt_zone(51))
+    extra = env.settings.max_records + 1
+    response = post(env, _txt_zone(extra))
     assert response.status_code == 413
     body = response.get_json()
     assert body["error"] == "zone_too_big"
     assert "too big" in body["message"]
-    assert "51" in body["message"]
+    assert str(extra) in body["message"]
+    assert env.lab.calls == []
+
+
+def test_signatures_and_denial_records_do_not_push_a_zone_over_the_cap(env, monkeypatch):
+    calls = {"parse": 0}
+    real = parse_upload
+
+    def wrapped(*args, **kwargs):
+        calls["parse"] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr("dns_host.admit.parse_upload", wrapped)
+    limit = env.settings.max_records
+    body = _txt_zone(limit)
+    name = body["apex"]
+    body["rrsets"].extend([
+        _rrset(name, "RRSIG", 40),
+        _rrset(name, "NSEC", 10),
+        _rrset(name, "NSEC3", 10),
+    ])
+    response = post(env, body)
+    assert calls["parse"] == 1
+    assert response.get_json()["error"] != "zone_too_big"
+    assert env.lab.calls == []
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("DNSKEY over the cap was parsed")
+
+    monkeypatch.setattr("dns_host.admit.parse_upload", explode)
+    body["rrsets"].append(_rrset(name, "DNSKEY", 1))
+    rejected = post(env, body)
+    assert rejected.status_code == 413
+    assert rejected.get_json()["error"] == "zone_too_big"
     assert env.lab.calls == []
 
 
@@ -78,7 +143,7 @@ def test_the_record_cap_allows_exactly_max_records(env, monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr("dns_host.admit.parse_upload", wrapped)
-    response = post(env, _txt_zone(50))
+    response = post(env, _txt_zone(env.settings.max_records))
     assert calls["parse"] == 1
     assert response.status_code != 413
     assert response.get_json()["error"] != "zone_too_big"
@@ -87,7 +152,7 @@ def test_the_record_cap_allows_exactly_max_records(env, monkeypatch):
 
 def test_oversized_zone_does_not_spend_the_zone_update_budget(env):
     env.settings.zone_update_limit = 1
-    rejected = post(env, _txt_zone(51))
+    rejected = post(env, _txt_zone(env.settings.max_records + 1))
     assert rejected.status_code == 413
     follow = post(env, {
         "kind": "dnsauth#signedZone",

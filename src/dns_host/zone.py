@@ -163,14 +163,42 @@ def document_to_zone(apex: dns.name.Name, document: dict) -> ParsedZone:
     return parsed
 
 
-def submitted_record_count(body: object) -> int | None:
-    """How many resource records the upload contains.
+# Produced by signing. DNSKEY is published data and counts. NSEC3PARAM is
+# the zone's denial parameter and counts. These three do not.
+_UNCOUNTED_TYPES = frozenset({
+    int(dns.rdatatype.RRSIG),
+    int(dns.rdatatype.NSEC),
+    int(dns.rdatatype.NSEC3),
+})
 
-    Each ``rrdatas`` entry is one RR, including ``RRSIG``. An RRset is the
-    wrong measure: one set can hold any number of records, and those records
-    are what the service would parse, store, and serve. Returns None when
-    the body is not a zone document, so the parser can report the structural
-    error. The count does not parse rdata or check signatures.
+
+def _counts_toward_zone_size(type_value) -> bool:
+    """False only for RRSIG, NSEC and NSEC3. DNSKEY counts."""
+
+    if isinstance(type_value, bool) or not isinstance(type_value, (int, str)):
+        return True
+    if isinstance(type_value, int):
+        return type_value not in _UNCOUNTED_TYPES
+    text = type_value.strip()
+    if not text:
+        return True
+    if text.isdigit():
+        return int(text) not in _UNCOUNTED_TYPES
+    try:
+        rdtype = dns.rdatatype.from_text(text)
+    except Exception:
+        return True
+    return int(rdtype) not in _UNCOUNTED_TYPES
+
+
+def submitted_record_count(body: object) -> int | None:
+    """How many data resource records the upload contains.
+
+    Each ``rrdatas`` entry is one record, except ``RRSIG``, ``NSEC``, and
+    ``NSEC3``. ``DNSKEY`` counts. The type is read from the RRset's ``type``
+    field. Rdata is not parsed and signatures are not checked. Returns None
+    when the body is not a zone document, so the parser can report the
+    structural error.
     """
 
     if not isinstance(body, dict):
@@ -181,6 +209,8 @@ def submitted_record_count(body: object) -> int | None:
     total = 0
     for item in rrsets:
         if not isinstance(item, dict):
+            continue
+        if not _counts_toward_zone_size(item.get("type")):
             continue
         rrdatas = item.get("rrdatas")
         if isinstance(rrdatas, list):

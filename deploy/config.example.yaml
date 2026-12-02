@@ -73,9 +73,10 @@ max_body_bytes: 1048576
 max_rrsets: 2000
 max_names: 1000
 max_rdata_bytes: 4096
-# Resource records in one upload. Each rrdatas entry counts, including
-# RRSIG. A missing key uses 50. Checked before DNSSEC and parent lookups.
-max_records: 50
+# Data resource records in one upload. Each rrdatas entry counts, except
+# RRSIG, NSEC, and NSEC3. DNSKEY counts. A missing key uses 100. Checked
+# before DNSSEC and parent lookups.
+max_records: 100
 # Per source IP. 0 disables the count.
 rate_limit_requests: 30
 rate_limit_window_seconds: 60
