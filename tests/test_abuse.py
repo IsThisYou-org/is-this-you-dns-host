@@ -1,5 +1,8 @@
 """Submission caps: zone size before validation, and the three rate limits."""
 
+import json
+from datetime import datetime, timezone
+
 from dns_host.config import Settings
 from dns_host.pipeline import verify_signatures
 from dns_host.zone import parse_upload, submitted_record_count
@@ -267,3 +270,110 @@ def test_loopback_proxy_uses_x_real_ip_not_forwarded_for(env):
     assert second.status_code == 429
     assert other.status_code == 400
     assert env.lab.calls == []
+
+
+def _limit_lines(syslog_lines, limit):
+    rows = []
+    for line in syslog_lines:
+        row = json.loads(line)
+        if row.get("limit") == limit:
+            rows.append(row)
+    return rows
+
+
+def test_zone_too_big_is_one_syslog_line(env, syslog_lines):
+    extra = env.settings.max_records + 1
+    response = post(env, _txt_zone(extra), ip="203.0.113.7")
+    assert response.status_code == 413
+    assert set(response.get_json()) == {"error", "message"}
+    rows = _limit_lines(syslog_lines, "max_records")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["msg"] == "zone rejected"
+    assert row["apex"] == "user.example."
+    assert row["client_ip"] == "203.0.113.7"
+    assert row["error"] == "zone_too_big"
+    assert row["records"] == extra
+    assert "rate" not in row
+    assert "message" not in row
+
+
+def test_per_ip_limit_is_one_syslog_line(env, syslog_lines):
+    env.settings.rate_limit_requests = 1
+    assert post(env, {}, raw=b"{", ip="203.0.113.5").status_code == 400
+    second = post(env, {}, raw=b"{", ip="203.0.113.5")
+    assert second.status_code == 429
+    assert set(second.get_json()) == {"error", "message"}
+    rows = _limit_lines(syslog_lines, "rate_limit_requests")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["msg"] == "rate limited"
+    assert row["apex"] == "user.example."
+    assert row["client_ip"] == "203.0.113.5"
+    assert row["rate"] == "1/60s"
+    assert "records" not in row
+
+
+def test_zone_update_limit_is_one_syslog_line(env, syslog_lines):
+    env.settings.zone_update_limit = 1
+    assert post(env, _txt_zone(1), ip="198.51.100.8").status_code != 429
+    second = post(env, _txt_zone(1), ip="198.51.100.9")
+    assert second.status_code == 429
+    rows = _limit_lines(syslog_lines, "zone_update_limit")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["msg"] == "rate limited"
+    assert row["apex"] == "user.example."
+    assert row["client_ip"] == "198.51.100.9"
+    assert row["rate"] == "1/600s"
+    assert set(second.get_json()) == {"error", "message"}
+
+
+def test_parent_submit_limit_is_one_syslog_line(env, syslog_lines):
+    env.settings.parent_submit_limit = 1
+    assert post(env, env.lab.zone(), ip="203.0.113.20").status_code == 201
+    env.clock.t += 5
+    second = post(env, env.lab.zone(serial=env.clock.t), ip="203.0.113.21")
+    assert second.status_code == 429
+    rows = _limit_lines(syslog_lines, "parent_submit_limit")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["msg"] == "rate limited"
+    assert row["apex"] == "user.example."
+    assert row["client_ip"] == "203.0.113.21"
+    assert row["parent"] == "example."
+    assert row["rate"] == "1/60s"
+
+
+def test_daily_apex_cap_is_one_syslog_line(env, syslog_lines):
+    env.settings.apexes_per_parent_per_day = 1
+    day = datetime.fromtimestamp(env.settings.now(),
+                                 timezone.utc).strftime("%Y-%m-%d")
+    env.store.remember_parent_day("example.", "taken.example.", day)
+    response = post(env, env.lab.zone(), ip="203.0.113.30")
+    assert response.status_code == 429
+    assert response.get_json()["error"] == "rate_limited"
+    rows = _limit_lines(syslog_lines, "apexes_per_parent_per_day")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["msg"] == "rate limited"
+    assert row["apex"] == "user.example."
+    assert row["client_ip"] == "203.0.113.30"
+    assert row["parent"] == "example."
+    assert row["rate"] == "1/day"
+
+
+def test_parent_lookup_budget_is_one_syslog_line(env, syslog_lines):
+    env.settings.parent_query_budget = 1
+    assert post(env, env.lab.zone(), ip="203.0.113.40").status_code == 201
+    env.clock.t += 5
+    second = post(env, env.lab.zone(serial=env.clock.t), ip="203.0.113.40")
+    assert second.status_code == 429
+    rows = _limit_lines(syslog_lines, "parent_query_budget")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["msg"] == "rate limited"
+    assert row["apex"] == "user.example."
+    assert row["client_ip"] == "203.0.113.40"
+    assert row["rate"] == "1/60s"
+    assert "parent" not in row

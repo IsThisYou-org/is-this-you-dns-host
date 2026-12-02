@@ -116,10 +116,20 @@ def create_app(settings: Settings | None = None,
                 settings.now(),
         ):
             store.incr("upload_fail_rate_limited")
-            log("info",
+            try:
+                shown = normalise_apex(apex).to_text()
+            except ApiError:
+                shown = apex
+            log(
+                "info",
                 "rate limited",
+                apex=shown,
                 client_ip=client_ip,
-                error="rate_limited")
+                error="rate_limited",
+                limit="rate_limit_requests",
+                rate=(f"{settings.rate_limit_requests}/"
+                      f"{settings.rate_limit_window_seconds}s"),
+            )
             return jsonify(error="rate_limited",
                            message="upload rate limit exceeded"), 429
         content_type = request.content_type or ""

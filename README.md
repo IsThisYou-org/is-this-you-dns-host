@@ -140,6 +140,8 @@ Submission limits filter unsophisticated abuse. They are not a quota system.
 
 A rate rejection is HTTP 429 `rate_limited`. Setting one of those limits to 0 disables it.
 
+A `zone_too_big` rejection and each rate-limit rejection is one info line in syslog. The line names the zone, the source IP, and the limit that fired (`max_records`, `rate_limit_requests`, `zone_update_limit`, `parent_submit_limit`, `apexes_per_parent_per_day`, or `parent_query_budget`). A size rejection includes the data-record count. A rate rejection includes the rate, such as `30/60s` or `5/day`. Parent limits also name the parent zone.
+
 A TLD the ICANN root answers NXDOMAIN for is read from the resolver's local Handshake data. There is no Handshake trust-anchor setting.
 
 Secondaries are one list. Each entry is an IP, an optional port, and an optional TSIG key name, secret (or `tsig_secret_file`), and algorithm. The generated NSD pattern emits `provide-xfr` and `notify` for those addresses. `axfr_allow` adds `provide-xfr` lines with `NOKEY` for each subnet, on the catalog zone and on the member pattern. Those subnets are not NOTIFY targets. A value that is not an IPv4 or IPv6 CIDR stops the process at startup.
