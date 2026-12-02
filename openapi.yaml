@@ -1,0 +1,1211 @@
+openapi: 3.1.0
+info:
+  title: Is this you? DNS hosting service
+  version: "1"
+  license:
+    name: MIT
+    url: https://github.com/IsThisYou-org/is-this-you-dns-host/blob/master/LICENSE
+  description: |
+    HTTP API of the hidden primary. Account-less: no route reads a credential,
+    cookie, or bearer token. Admission of a zone is DNSSEC validation plus the
+    parent DS and NS checks, not a login.
+
+    The path prefix `/v1` is the only version marker in the code. This document's
+    version is that prefix. There is no separate version field.
+
+    ## Listeners
+
+    | Client URL | Process | Application path |
+    | --- | --- | --- |
+    | `http://<host>:80/...` | nginx, all interfaces, port 80 | `/health` and `/config` proxy to `/ext/health` and `/ext/config`. `/api/...` proxies to `/ext/...`. A path whose prefix is `/int/` is nginx's own JSON 404 and is not proxied. |
+    | `http://127.0.0.1:8081/api/...` | nginx, loopback only, port 8081 | `/api/...` proxies to `/int/...`. There is no `/health` or `/config` location on this listener. |
+    | `http://<host>:9100/metrics` | nginx, all interfaces, port 9100 | `GET /metrics` only, proxied to `/int/metrics`. Compose does not publish this port. |
+    | `http://127.0.0.1:8000/...` | gunicorn | The paths registered in `src/dns_host/app.py`. Not published. |
+
+    Port 80's `/int/` response is exactly `{"error":"not_found","message":"not found"}`
+    with `Content-Type: application/json`. That server also turns a body larger
+    than `max_body_bytes` into HTTP 413 and the same JSON shape with
+    `error` `payload_too_large` and message `request body exceeds configured limit`.
+    The loopback listener sets the same body limit and does not install that JSON
+    error page, so an oversized body there is nginx's default 413 page. The metrics
+    listener does not install it either.
+
+    A path gunicorn does not register is HTTP 404, body
+    `{"error":"not_found","message":"not found"}`. `GET /v1/config` and
+    `GET /ext/metrics` are examples. `GET /` exists only on gunicorn; port 80 has
+    no location for it.
+
+    Because `/api/` is a prefix proxy, port 80 also serves `GET /api/health` and
+    `GET /api/config`, and port 8081 also serves `GET /api/health` and
+    `GET /api/metrics`. `POST /api/v1/zones/{apex}` on port 8081 is not the upload
+    handler: there is no `/int/v1/` route, so it is a 404.
+
+    The application answers JSON with Flask 3.1's default provider (keys sorted,
+    compact separators outside debug mode, trailing newline, non-ASCII escaped).
+    Clients should parse JSON. The code does not set a JSON provider of its own.
+    nginx's handwritten 404 and 413 bodies are the same objects without a trailing
+    newline.
+
+    Methods the application does not register, and uncaught exceptions, are the
+    framework's HTML error page. There is no JSON body for those. Flask also
+    answers `HEAD` for each `GET`. Trailing-slash redirects follow Werkzeug's
+    default. Those are not separate operations here.
+
+    ## Signing
+
+    An upload is a DNSSEC-signed zone document (`dnsauth#signedZone`). Each
+    signature is an `RRSIG` resource-record set inside `rrsets`, in zone-file
+    presentation text. The JSON body is ordinary JSON. It is not canonicalised
+    with RFC 8785 (JCS). No top-level signature member is read or required.
+    JWS is not used. A member the parser does not read is ignored.
+
+jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
+
+servers:
+  - url: http://127.0.0.1:8000
+    description: gunicorn. Compose does not publish this port. Paths below are the application paths unless a path sets its own servers.
+
+tags:
+  - name: Service
+    description: Process identity, health, and the public nameserver list.
+  - name: Zones
+    description: Public zone upload.
+  - name: Internal
+    description: Zone metadata, drop, and parent-drift updates. No application authentication.
+  - name: Metrics
+    description: NSD statistics as Prometheus text. No application authentication.
+
+paths:
+  /:
+    get:
+      tags: [Service]
+      operationId: getServiceIndex
+      summary: Service identity
+      description: |
+        gunicorn only. Port 80 does not proxy `/`.
+      responses:
+        "200":
+          description: Service name.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceIndex"
+              example:
+                service: is-this-you-dns-host
+
+  /health:
+    servers:
+      - url: http://127.0.0.1:80
+        description: External nginx. Proxies to gunicorn `GET /ext/health`.
+      - url: http://127.0.0.1:8000
+        description: gunicorn `GET /health`.
+    get: &health-get
+      tags: [Service]
+      operationId: getHealth
+      summary: Health
+      description: |
+        Reports the process, the catalog serial, and, when `health_check_dns`
+        is true (the code default), one UDP SOA query to `127.0.0.1:5353` for
+        the catalog zone, timeout 0.5 seconds. `dns` is `ok` only when that
+        answer is NOERROR and contains a SOA. Otherwise the status is
+        `degraded`, `dns` is `down`, and the HTTP status is 503. When
+        `health_check_dns` is false, `dns` is `skipped` and the status is 200.
+        No authentication. A successful response is not written to the access log.
+      responses:
+        "200":
+          description: "`status` is `ok`. `dns` is `ok` or `skipped`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              examples:
+                dns_skipped:
+                  summary: health_check_dns is false
+                  value:
+                    catalogSerial: 1731000000
+                    catalogZone: catalog.example.net.
+                    dns: skipped
+                    status: ok
+                dns_ok:
+                  summary: Catalog SOA answered
+                  value:
+                    catalogSerial: 1731000000
+                    catalogZone: catalog.example.net.
+                    dns: ok
+                    status: ok
+        "503":
+          description: "`health_check_dns` is true and the SOA query failed. `status` is `degraded` and `dns` is `down`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example:
+                catalogSerial: 1731000000
+                catalogZone: catalog.example.net.
+                dns: down
+                status: degraded
+
+  /ext/health:
+    get:
+      <<: *health-get
+      operationId: getHealthExt
+      summary: Health (external application path)
+      description: |
+        Same handler as `GET /health`. nginx on port 80 proxies `/health` and
+        `/api/health` here. Reachable on gunicorn.
+
+  /int/health:
+    get:
+      <<: *health-get
+      operationId: getHealthInt
+      summary: Health (internal application path)
+      description: |
+        Same handler as `GET /health`. nginx on `127.0.0.1:8081` proxies
+        `GET /api/health` here. Reachable on gunicorn.
+
+  /api/health:
+    servers:
+      - url: http://127.0.0.1:80
+        description: External nginx. Proxies to gunicorn `GET /ext/health`.
+      - url: http://127.0.0.1:8081
+        description: Internal nginx. Proxies to gunicorn `GET /int/health`.
+    get:
+      <<: *health-get
+      operationId: getHealthApi
+      summary: Health via the /api prefix
+      description: |
+        Same handler as `GET /health`. The `/api/` prefix is how nginx exposes
+        the `/ext/` tree on port 80 and the `/int/` tree on port 8081.
+
+  /config:
+    servers:
+      - url: http://127.0.0.1:80
+        description: External nginx. Proxies to gunicorn `GET /ext/config`.
+      - url: http://127.0.0.1:8000
+        description: gunicorn `GET /config`.
+    get: &config-get
+      tags: [Service]
+      operationId: getConfig
+      summary: Public nameserver list
+      description: |
+        Unauthenticated. Not under `/v1`. Returns the configured `service_ns`
+        names, in that order, each in DNS text form with a trailing dot.
+        Sets `Cache-Control: public, max-age=300`. No other response header is
+        set by the handler. `GET /v1/config` is not a route.
+      responses:
+        "200":
+          description: Configured nameservers.
+          headers:
+            Cache-Control:
+              description: Public cache lifetime of five minutes.
+              required: true
+              schema:
+                type: string
+                const: public, max-age=300
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServiceConfig"
+              example:
+                ns:
+                  - ns1.example.net.
+                  - ns2.example.net.
+
+  /ext/config:
+    get:
+      <<: *config-get
+      operationId: getConfigExt
+      summary: Public nameserver list (external application path)
+      description: |
+        Same handler as `GET /config`, including `Cache-Control`. nginx on
+        port 80 proxies `/config` and `/api/config` here.
+
+  /api/config:
+    servers:
+      - url: http://127.0.0.1:80
+        description: External nginx. Proxies to gunicorn `GET /ext/config`. Not this path on port 8081, where `/api/config` would be `/int/config`, which is not a route.
+    get:
+      <<: *config-get
+      operationId: getConfigApi
+      summary: Public nameserver list via /api/config
+      description: |
+        Same handler as `GET /config`. Port 80 only. On port 8081 this URL is
+        proxied to `/int/config`, which is not registered, and the response is
+        the JSON 404.
+
+  /metrics:
+    servers:
+      - url: http://127.0.0.1:9100
+        description: Metrics nginx, listening on all interfaces. Proxies to gunicorn `GET /int/metrics`. Not published by Compose. Not served on port 80.
+      - url: http://127.0.0.1:8000
+        description: gunicorn `GET /metrics`.
+    get: &metrics-get
+      tags: [Metrics]
+      operationId: getMetrics
+      summary: NSD metrics
+      description: |
+        Runs `nsd-control stats_noreset` (timeout 2 seconds) and renders
+        Prometheus text. No authentication. The body is not the JSON error
+        object, including on failure.
+
+        `Content-Type` is `text/plain; version=0.0.4; charset=utf-8`.
+
+        `nsd_up` is 1 when the scrape succeeds and 0 when it does not (the
+        command is missing, times out, or exits non-zero). A failed scrape is
+        HTTP 503 and the body contains only `nsd_up 0`. A successful scrape is
+        HTTP 200. Aggregate NSD keys are used when present; otherwise per-server
+        keys (`serverN.*`) are summed. Dots in a key become underscores and the
+        name is prefixed with `nsd_`. The mapping from NSD keys to metric names
+        and types is `src/dns_host/nsd_metrics.py`. Keys NSD did not print are
+        omitted. The set is not fixed by this service.
+      responses:
+        "200":
+          description: Scrape succeeded. `nsd_up` is 1, followed by whatever NSD printed.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP nsd_up Whether nsd-control stats_noreset succeeded.
+                # TYPE nsd_up gauge
+                nsd_up 1
+        "503":
+          description: Scrape failed. Prometheus text, not a JSON error. The body is only `nsd_up 0`.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP nsd_up Whether nsd-control stats_noreset succeeded.
+                # TYPE nsd_up gauge
+                nsd_up 0
+
+  /int/metrics:
+    get:
+      <<: *metrics-get
+      operationId: getMetricsInt
+      summary: NSD metrics (internal application path)
+      description: |
+        Same handler as `GET /metrics`. The metrics listener and
+        `GET /api/metrics` on port 8081 both proxy here. `GET /ext/metrics` is
+        not a route.
+
+  /api/metrics:
+    servers:
+      - url: http://127.0.0.1:8081
+        description: Internal nginx. Proxies to gunicorn `GET /int/metrics`. On port 80 this URL is proxied to `/ext/metrics`, which is not a route.
+    get:
+      <<: *metrics-get
+      operationId: getMetricsApi
+      summary: NSD metrics via /api/metrics
+      description: |
+        Same handler as `GET /metrics`. Port 8081 only.
+
+  /api/v1/zones/{apex}:
+    servers:
+      - url: http://127.0.0.1:80
+        description: External nginx. Proxies to gunicorn `POST /ext/v1/zones/{apex}`. This URL on port 8081 is not the upload handler.
+    post: &upload-post
+      tags: [Zones]
+      operationId: uploadZone
+      summary: Upload a DNSSEC-signed zone
+      parameters:
+        - $ref: "#/components/parameters/Apex"
+        - $ref: "#/components/parameters/RealIp"
+      description: |
+        Accepts one complete zone. The phone (or another signer) builds and
+        signs it. This service never holds the signing keys. No credential is
+        required.
+
+        The same handler is `POST /v1/zones/{apex}` and
+        `POST /ext/v1/zones/{apex}` on gunicorn. Port 80 publishes it as
+        `POST /api/v1/zones/{apex}`.
+
+        A success response means the document was written to the spool. The
+        controller installs it afterwards and may still decline it if the
+        catalog serial has moved on. `catalogUpdated` is true when the catalog
+        file did not already contain this apex at admission. That is HTTP 201.
+        A higher serial for an apex already in the catalog is HTTP 200 and
+        `catalogUpdated` false. Neither status means NSD is already serving
+        the zone. The serial compared here is the catalog file's serial for
+        the apex, not the SQLite row.
+
+        ### Document
+
+        `Content-Type` must start with `application/json`. The body is a JSON
+        object:
+
+        * `kind` must be the string `dnsauth#signedZone`.
+        * `apex` must normalise to the same name as the URL apex.
+        * `rrsets` is an array of `dns#resourceRecordSet` objects with `name`,
+          `type`, `ttl`, and `rrdatas`.
+
+        Names in `name` are stored absolute. A missing trailing dot is added;
+        it does not make the name relative to the apex. Non-ASCII labels are
+        converted with IDNA, then the name is lower-cased. Wildcards are
+        rejected. Labels may contain underscore. Names inside `rrdatas` follow
+        zone-file rules: no trailing dot means relative to the apex.
+
+        `ttl` is a JSON integer, not a boolean and not a string. `rrdatas`
+        entries are non-empty strings. An exact duplicate string in one set is
+        rejected. `RRSIG` may appear more than once for the same covered type
+        when the TTL matches; any other duplicate owner-and-type is rejected.
+
+        Signatures are those `RRSIG` sets. The document is not JCS (RFC 8785)
+        and it has no top-level signature. Extra members are ignored.
+
+        ### Checks, in order
+
+        Defaults below are the code defaults. `0` disables a rate limit.
+        `max_records` cannot be 0; a missing key is 100. Rejected rate limits
+        and the record cap are logged with the limit name. That name, the
+        count, the rate, and the parent are not in the HTTP body. The body is
+        only `error` and `message`.
+
+        1. `allow-domains`, using the URL apex alone. An empty list allows
+           every name. Otherwise the name must be a strict child of a listed
+           name. The listed name itself is refused. HTTP 403
+           `domain_not_allowed`. The body is not read. No rate-limit token is
+           spent. No DNS lookup is made.
+        2. Body length against `max_body_bytes` (1 MiB). HTTP 413
+           `payload_too_large`, message `request body exceeds configured limit`.
+           On port 80, nginx returns this JSON itself. This does not spend the
+           per-IP upload budget.
+        3. Per-source-IP uploads, `rate_limit_requests` per
+           `rate_limit_window_seconds` (30 per 60 seconds). HTTP 429
+           `rate_limited`, message `upload rate limit exceeded`. The address
+           is the `X-Real-IP` header when the immediate peer is loopback and
+           the header is non-empty, otherwise the peer address. The application
+           does not read `X-Forwarded-For`. nginx overwrites `X-Real-IP`.
+        4. `Content-Type` must start with `application/json`, or HTTP 400
+           `bad_request`, message `Content-Type must be application/json`.
+           The per-IP budget has already been spent.
+        5. Normalise the URL apex. An illegal name is HTTP 422 `bad_label`.
+           The URL value is always a string. A JSON `apex` that is not a
+           string is HTTP 400 `bad_request`, message `apex must be a string`.
+        6. The body must be UTF-8 JSON, or HTTP 400 `bad_request`, message
+           `body is not JSON`.
+        7. Count data records: each `rrdatas` entry whose type is not `RRSIG`,
+           `NSEC`, or `NSEC3`. `DNSKEY` counts, and so does `NSEC3PARAM`. A
+           type that is not a mnemonic or a decimal type code counts. More
+           than `max_records` is HTTP 413 `zone_too_big`. The message is
+           `zone is too big: {count} records exceeds max_records={max_records}`.
+           The zone is not parsed and no parent lookup is made. This does not
+           spend the per-zone budget. A body that is not a zone object is not
+           counted here.
+        8. Per-zone submissions, `zone_update_limit` per
+           `zone_update_window_seconds` (10 per 600 seconds), keyed by the
+           normalised URL apex. HTTP 429 `rate_limited`, message
+           `zone update rate limit exceeded`. Spent even when parsing later
+           fails.
+        9. Parse the document, then the offline checks. No parent lookup yet.
+           HTTP 400 `bad_request` for a structural problem, including the
+           message `the catalog zone name cannot be uploaded`. HTTP 409
+           `serial_not_increased` when the SOA serial is not greater than the
+           catalog serial. HTTP 413 `payload_too_large` when the parsed zone
+           exceeds `max_rrsets` (2000) or `max_names` (1000), or one rdata
+           exceeds `max_rdata_bytes` (4096). HTTP 422 for the other offline
+           failures listed below. The SOA serial must not be more than
+           `serial_future_seconds` (300) ahead of the service clock, nor more
+           than `serial_past_seconds` (3600) behind it. TTL must lie between
+           `min_ttl` (30) and `max_ttl` (86400). In-bailiwick NS names need an
+           A or AAAA in the zone, except a one-label apex, whose glue is at
+           the parent.
+        10. Negative cache. A stored parent failure for this apex is returned
+            with its original status and message and does not spend the
+            parent-lookup budget. The cached codes are `parent_ns_incomplete`,
+            `parent_ds_missing`, `parent_chain_invalid`, and
+            `parent_lookup_unavailable`. `parent_ds_mismatch` is not cached.
+            The lifetime is `negative_cache_ttl_seconds` (60).
+        11. Per-IP parent lookups, `parent_query_budget` per
+            `parent_query_window_seconds` (15 per 60 seconds). HTTP 429
+            `rate_limited`, message `parent lookup budget exceeded`. A bucket
+            that is already full is rejected before a token is taken. The
+            token is taken only when a lookup is about to be sent.
+        12. Parent walk, then `parent_submit_limit` per
+            `parent_submit_window_seconds` (30 per 60 seconds). HTTP 429
+            `rate_limited`, message `parent zone submission rate limit exceeded`.
+            Then `apexes_per_parent_per_day` (default 0, disabled). When it is
+            enabled, a new apex for that parent beyond the cap is HTTP 429
+            `rate_limited`, message
+            `distinct apex cap for this parent has been reached today`.
+            An apex already counted for that parent today does not take
+            another slot. These two run after the parent name is known and
+            before the DS comparison and before signature verification.
+        13. DS comparison, then signature verification. Failure codes are in
+            the response list. The walk's message strings are the ones
+            `docs/validation.md` records.
+
+        ### `error` codes
+
+        | HTTP | `error` | When |
+        | --- | --- | --- |
+        | 400 | `bad_request` | Content type, JSON, document shape, or the catalog zone name. |
+        | 403 | `domain_not_allowed` | URL apex is outside `allow-domains`. |
+        | 403 | `parent_ns_incomplete` | Parent NS set is missing a `service_ns` name. |
+        | 403 | `parent_ds_missing` | Parent has no DS, or a proved NXDOMAIN. |
+        | 403 | `parent_ds_mismatch` | No parent DS matches a KSK in the zone. |
+        | 403 | `parent_chain_invalid` | The walk could not authenticate the chain. |
+        | 409 | `serial_not_increased` | SOA serial is not greater than the stored serial. |
+        | 413 | `payload_too_large` | Byte limit, or parsed RRset, name, or rdata cap. |
+        | 413 | `zone_too_big` | Data-record count is above `max_records`. |
+        | 422 | `bad_label` | Name fails the label rules. |
+        | 422 | `name_out_of_bailiwick` | Owner name is outside the apex. |
+        | 422 | `type_not_allowed` | Type policy, including plain NSEC, non-apex NS, URI, or WALLET, or a CNAME beside other data. |
+        | 422 | `duplicate_rrset` | Duplicate owner and type, or RRSIG TTLs that disagree. |
+        | 422 | `bad_soa` | Not exactly one SOA at the apex. |
+        | 422 | `serial_in_future` | SOA serial is too far ahead of the clock. |
+        | 422 | `serial_stale` | SOA serial is older than the freshness window. |
+        | 422 | `ttl_out_of_range` | TTL outside the configured bounds. |
+        | 422 | `bad_dnskey` | DNSKEY set is missing, or not protocol 3, algorithm 13 or 15, flags 256 or 257, with a flags-257 KSK. |
+        | 422 | `bad_nsec3param` | NSEC3PARAM is missing or not RFC 9276 (algorithm 1, flags 0, iterations 0, empty salt). |
+        | 422 | `nsec3_chain_broken` | NSEC3 set does not cover the zone as a single closed chain. |
+        | 422 | `rrsig_incomplete` | A covered set has no RRSIG, or an RRSIG covers a set that is absent. |
+        | 422 | `rrsig_key_mismatch` | RRSIG metadata does not match the RRset or a DNSKEY. |
+        | 422 | `rrsig_window` | RRSIG inception, expiry, or lifetime is outside policy. Lifetime is at most 30 days. Remaining validity may be zero. |
+        | 422 | `apex_ns_incomplete` | Apex NS is missing or does not contain every `service_ns`. |
+        | 422 | `glue_missing` | An in-bailiwick NS name has no A or AAAA. Checked before any parent query. |
+        | 422 | `ns_set_mismatch` | Parent NS set and apex NS set differ, other than a missing service nameserver. |
+        | 422 | `zone_validation_failed` | A signature did not verify, or DNSKEY is not signed by a DS-matched KSK. |
+        | 429 | `rate_limited` | One of the limits above. |
+        | 503 | `parent_lookup_unavailable` | Resolver or parent nameservers did not answer. |
+
+        User zones are NSEC3. Plain NSEC is `type_not_allowed`. `URI` and
+        `WALLET` (IANA 262) are accepted only at the apex. WALLET rdata is two
+        character-strings (type, identifier) or four (type, identifier,
+        description, sort order). Obsolete, experimental, and private-use types
+        are `type_not_allowed` before signature checks. The type allow-list
+        defaults to the current standard zone types plus WALLET.
+      requestBody:
+        required: false
+        description: |
+          Required for any response other than `domain_not_allowed` (the body
+          is not read in that case) and the byte-limit 413. `Content-Type`
+          must start with `application/json`.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignedZone"
+            example:
+              kind: dnsauth#signedZone
+              apex: user.example.
+              rrsets:
+                - kind: dns#resourceRecordSet
+                  name: user.example.
+                  type: SOA
+                  ttl: 300
+                  rrdatas:
+                    - ns1.example.net. hostmaster.user.example. 1731000000 3600 600 864000 300
+      responses:
+        "200":
+          description: |
+            Zone spooled. The catalog file already contained this apex, so
+            `catalogUpdated` is false. A later higher serial of an existing zone.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadAccepted"
+              example:
+                apex: user.example.
+                catalogUpdated: false
+                nextExpireHint: "2026-12-09T16:45:00Z"
+                serial: 1731000300
+        "201":
+          description: |
+            Zone spooled. The catalog file did not contain this apex, so
+            `catalogUpdated` is true.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadAccepted"
+              example:
+                apex: user.example.
+                catalogUpdated: true
+                nextExpireHint: "2026-12-09T16:45:00Z"
+                serial: 1731000000
+        "400":
+          description: |
+            `bad_request`. Fixed messages include `Content-Type must be application/json`,
+            `body is not JSON`, `JSON body must be an object`,
+            `kind must be "dnsauth#signedZone"`, `apex and rrsets are required`,
+            `rrsets must be an array`, and `the catalog zone name cannot be uploaded`.
+            Other messages name the field that failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BadRequest"
+              example:
+                error: bad_request
+                message: Content-Type must be application/json
+        "403":
+          description: |
+            `domain_not_allowed`, `parent_ns_incomplete`, `parent_ds_missing`,
+            `parent_ds_mismatch`, or `parent_chain_invalid`. A negative-cache
+            hit returns the stored code, status, and message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Forbidden"
+              examples:
+                domain:
+                  summary: allow-domains refusal, before the body is read
+                  value:
+                    error: domain_not_allowed
+                    message: notisthisyou.me is not a child of a domain listed in allow-domains
+                ds:
+                  summary: Parent has no DS for this apex
+                  value:
+                    error: parent_ds_missing
+                    message: parent has no DS for this apex
+        "409":
+          description: SOA serial is not greater than the catalog serial. `serial_not_increased`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conflict"
+              example:
+                error: serial_not_increased
+                message: SOA serial 1731000000 is not greater than the stored serial 1731000000
+        "413":
+          description: |
+            `payload_too_large` when the raw body exceeds `max_body_bytes`
+            (message `request body exceeds configured limit`), or when a parsed
+            zone exceeds `max_rrsets`, `max_names`, or `max_rdata_bytes`.
+            `zone_too_big` when the data-record count exceeds `max_records`.
+            That message starts `zone is too big:`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PayloadProblem"
+              examples:
+                body:
+                  summary: Raw body over max_body_bytes
+                  value:
+                    error: payload_too_large
+                    message: request body exceeds configured limit
+                records:
+                  summary: Too many data records
+                  value:
+                    error: zone_too_big
+                    message: "zone is too big: 101 records exceeds max_records=100"
+        "422":
+          description: Offline validation failed, or the signature check failed. The `error` value is one of the 422 codes in the table above. The message names the failing record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Unprocessable"
+              examples:
+                glue:
+                  value:
+                    error: glue_missing
+                    message: in-bailiwick NS ns1.user.example. has no A or AAAA in the zone
+                nsec:
+                  summary: Plain NSEC is refused before any parent lookup
+                  value:
+                    error: type_not_allowed
+                    message: plain NSEC zones are rejected; NSEC3 is required
+        "429":
+          description: |
+            `rate_limited`. The message is one of `upload rate limit exceeded`,
+            `zone update rate limit exceeded`, `parent lookup budget exceeded`,
+            `parent zone submission rate limit exceeded`, or
+            `distinct apex cap for this parent has been reached today`.
+            No `Retry-After` header is set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RateLimited"
+              examples:
+                ip:
+                  value:
+                    error: rate_limited
+                    message: upload rate limit exceeded
+                zone:
+                  value:
+                    error: rate_limited
+                    message: zone update rate limit exceeded
+                parent_lookup:
+                  value:
+                    error: rate_limited
+                    message: parent lookup budget exceeded
+                parent_zone:
+                  value:
+                    error: rate_limited
+                    message: parent zone submission rate limit exceeded
+                daily:
+                  value:
+                    error: rate_limited
+                    message: distinct apex cap for this parent has been reached today
+        "503":
+          description: |
+            `parent_lookup_unavailable`. The resolver could not be used, or the
+            parent nameservers did not return a usable answer. The message
+            includes the resolver or rcode detail. This is not reported as a
+            missing delegation. A later upload of the same apex can receive
+            this status from the negative cache, with the stored message,
+            and that retry does not query again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Unavailable"
+              example:
+                error: parent_lookup_unavailable
+                message: "parent nameservers unreachable for user.example.: no response"
+
+  /v1/zones/{apex}:
+    post:
+      <<: *upload-post
+      operationId: uploadZoneDirect
+      summary: Upload a DNSSEC-signed zone (gunicorn)
+      description: |
+        Same handler and the same request and response contract as
+        `POST /api/v1/zones/{apex}` on port 80. This path is gunicorn only.
+
+  /ext/v1/zones/{apex}:
+    post:
+      <<: *upload-post
+      operationId: uploadZoneExt
+      summary: Upload a DNSSEC-signed zone (external application path)
+      description: |
+        Same handler as `POST /api/v1/zones/{apex}`. nginx on port 80 proxies
+        that public URL here.
+
+  /int/zones/meta:
+    get: &meta-get
+      tags: [Internal]
+      operationId: listZoneMetadata
+      summary: List zone metadata
+      description: |
+        Every zone row, ordered by apex. The zone body is not included.
+        `catalogSerial` is the SQLite catalog serial, which is not the same
+        read as `GET /health` (health prefers the catalog file serial when
+        that value is non-zero). No authentication and no rate limit. The
+        handler does not check the peer address. nginx on `127.0.0.1:8081`
+        publishes this as `GET /api/zones/meta`.
+      responses:
+        "200":
+          description: Metadata for every stored zone. `zones` is empty when none are stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZoneMetadata"
+              example:
+                catalogSerial: 1731000001
+                zones:
+                  - apex: user.example.
+                    parent_drift_since: null
+                    parent_ok: true
+                    parent_zone: example.
+                    rrsig_max_expiry: 1733600000
+                    rrsig_min_expiry: 1731000000
+                    serial: 1731000000
+
+  /api/zones/meta:
+    servers:
+      - url: http://127.0.0.1:8081
+        description: Internal nginx. Proxies to gunicorn `GET /int/zones/meta`. On port 80, `/api/zones/meta` is proxied to `/ext/zones/meta`, which is not a route.
+    get:
+      <<: *meta-get
+      operationId: listZoneMetadataApi
+      summary: List zone metadata via the internal listener
+      description: |
+        Same handler as `GET /int/zones/meta`. Port 8081 only.
+
+  /int/zones/drop:
+    post: &drop-post
+      tags: [Internal]
+      operationId: dropZones
+      summary: Drop zones
+      description: |
+        Removes each listed apex from the catalog and the database and notifies
+        the catalog. No authentication and no rate limit. The handler does not
+        check the peer address. nginx publishes this as `POST /api/zones/drop`
+        on `127.0.0.1:8081` only.
+
+        Apex text is not normalised. It is compared with `str()` of each entry
+        against the catalog key and the database apex. Stored names have a
+        trailing dot. An entry that matches neither is omitted from `dropped`.
+        The HTTP status is still 200. `reason` is logged and is not returned.
+
+        A missing body, a non-JSON content type, or invalid JSON is treated as
+        `{}`, which fails the `apexes` check. A JSON value that is not an
+        object is not caught. The framework then returns its HTML error page,
+        not the JSON error object.
+
+        An oversized body on port 8081 is nginx's default 413 page. The same
+        request sent to gunicorn is JSON 413 `payload_too_large`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DropRequest"
+            example:
+              apexes:
+                - user.example.
+              reason: dropped
+      responses:
+        "200":
+          description: The apex strings that were removed, in request order. Names that were not stored are absent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DropResult"
+              example:
+                dropped:
+                  - user.example.
+        "400":
+          description: "`apexes` is missing, not a list, or empty. Message is `apexes must be a non-empty list`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BadRequest"
+              example:
+                error: bad_request
+                message: apexes must be a non-empty list
+        "413":
+          description: |
+            On gunicorn, the raw body exceeds `max_body_bytes`. Message is
+            `request body exceeds configured limit`. Via nginx on port 8081
+            the same limit is enforced by nginx's default 413 page instead.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BodyTooLarge"
+              example:
+                error: payload_too_large
+                message: request body exceeds configured limit
+
+  /api/zones/drop:
+    servers:
+      - url: http://127.0.0.1:8081
+        description: Internal nginx. Proxies to gunicorn `POST /int/zones/drop`.
+    post:
+      <<: *drop-post
+      operationId: dropZonesApi
+      summary: Drop zones via the internal listener
+      description: |
+        Same handler as `POST /int/zones/drop`. Port 8081 only. Not published
+        on port 80. A path under `/int/` on port 80 is nginx's JSON 404.
+
+  /int/zones/parent-state:
+    post: &parent-post
+      tags: [Internal]
+      operationId: setParentState
+      summary: Record parent-check state
+      description: |
+        Updates `parent_ok` and `parent_drift_since` for one apex. No
+        authentication and no rate limit. The handler does not check the peer
+        address, and it does not check that the apex is stored. The response
+        is `{"ok": true}` even when the update matches no row. nginx publishes
+        this as `POST /api/zones/parent-state` on `127.0.0.1:8081` only.
+
+        `apex` must be truthy or the response is HTTP 400 `bad_request`,
+        message `apex is required`. It is stored with `str()` and is not
+        normalised. `ok` is Python truthiness: omitted, null, false, 0, and
+        `""` are false; any other JSON value is true. `drift_since` omitted
+        or null is stored as null. Any other value is passed to `int()`
+        (a fractional number is truncated). A value `int()` cannot convert,
+        or a JSON body that is not an object, is not caught. The framework
+        then returns its HTML error page.
+
+        A missing body, a non-JSON content type, or invalid JSON is treated
+        as `{}` and fails the apex check. An oversized body on port 8081 is
+        nginx's default 413 page. The same request to gunicorn is JSON 413
+        `payload_too_large`.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ParentStateRequest"
+            example:
+              apex: user.example.
+              drift_since: null
+              ok: true
+      responses:
+        "200":
+          description: The statement ran. This does not mean a row was updated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ParentStateResult"
+              example:
+                ok: true
+        "400":
+          description: "`apex` is missing or falsy. Message is `apex is required`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BadRequest"
+              example:
+                error: bad_request
+                message: apex is required
+        "413":
+          description: |
+            On gunicorn, the raw body exceeds `max_body_bytes`. Via nginx on
+            port 8081 the same limit is nginx's default 413 page instead.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BodyTooLarge"
+              example:
+                error: payload_too_large
+                message: request body exceeds configured limit
+
+  /api/zones/parent-state:
+    servers:
+      - url: http://127.0.0.1:8081
+        description: Internal nginx. Proxies to gunicorn `POST /int/zones/parent-state`.
+    post:
+      <<: *parent-post
+      operationId: setParentStateApi
+      summary: Record parent-check state via the internal listener
+      description: |
+        Same handler as `POST /int/zones/parent-state`. Port 8081 only.
+
+components:
+  parameters:
+    Apex:
+      name: apex
+      in: path
+      required: true
+      description: |
+        Zone apex from the URL. After normalisation it must equal the JSON
+        `apex`. Normalisation trims whitespace, adds one trailing dot if it
+        is missing, converts non-ASCII labels with IDNA, lower-cases ASCII,
+        and rejects wildcards and illegal labels. A missing trailing dot does
+        not make the name relative. `allow-domains` is applied to this text
+        before the body is read.
+      schema:
+        type: string
+        examples:
+          - user.example
+    RealIp:
+      name: X-Real-IP
+      in: header
+      required: false
+      description: |
+        Used as the client address for the per-IP upload limit and the per-IP
+        parent-lookup budget only when the immediate TCP peer is a loopback
+        address and this header is non-empty. Otherwise the peer address is
+        used. The application does not read `X-Forwarded-For`. nginx sets
+        this header itself, to the client address after the external
+        listener's real-ip module, so a client of nginx cannot choose it.
+        A client that connects to gunicorn can, because that peer is loopback.
+      schema:
+        type: string
+  schemas:
+    ServiceIndex:
+      type: object
+      additionalProperties: false
+      required: [service]
+      properties:
+        service:
+          const: is-this-you-dns-host
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, catalogZone, catalogSerial, dns]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+          description: "`degraded` only together with HTTP 503 and `dns` `down`."
+        catalogZone:
+          type: string
+          description: Catalog zone apex, DNS text with a trailing dot.
+        catalogSerial:
+          type: integer
+          description: |
+            Serial stored in the catalog file when that value is non-zero.
+            Otherwise the SQLite catalog serial (0 when the row is absent,
+            which startup normally creates).
+        dns:
+          type: string
+          enum: [skipped, ok, down]
+    ServiceConfig:
+      type: object
+      additionalProperties: false
+      required: [ns]
+      properties:
+        ns:
+          type: array
+          description: "service_ns, in configuration order. DNS text with a trailing dot."
+          items:
+            type: string
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error, message]
+      description: |
+        Every JSON error from the application and from nginx's handwritten
+        404 and 413 pages. No other members are returned. Limit name, record
+        count, rate, and parent zone are log fields only.
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+    BadRequest:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              const: bad_request
+    BodyTooLarge:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              const: payload_too_large
+            message:
+              const: request body exceeds configured limit
+    PayloadProblem:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              type: string
+              enum: [payload_too_large, zone_too_big]
+    RateLimited:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              const: rate_limited
+            message:
+              type: string
+              enum:
+                - upload rate limit exceeded
+                - zone update rate limit exceeded
+                - parent lookup budget exceeded
+                - parent zone submission rate limit exceeded
+                - distinct apex cap for this parent has been reached today
+    Conflict:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              const: serial_not_increased
+    Forbidden:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              type: string
+              enum:
+                - domain_not_allowed
+                - parent_ns_incomplete
+                - parent_ds_missing
+                - parent_ds_mismatch
+                - parent_chain_invalid
+    Unavailable:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              const: parent_lookup_unavailable
+    Unprocessable:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          properties:
+            error:
+              type: string
+              enum:
+                - bad_label
+                - name_out_of_bailiwick
+                - type_not_allowed
+                - duplicate_rrset
+                - bad_soa
+                - serial_in_future
+                - serial_stale
+                - ttl_out_of_range
+                - bad_dnskey
+                - bad_nsec3param
+                - nsec3_chain_broken
+                - rrsig_incomplete
+                - rrsig_key_mismatch
+                - rrsig_window
+                - apex_ns_incomplete
+                - glue_missing
+                - ns_set_mismatch
+                - zone_validation_failed
+    UploadAccepted:
+      type: object
+      additionalProperties: false
+      required: [apex, serial, catalogUpdated, nextExpireHint]
+      properties:
+        apex:
+          type: string
+          description: Normalised apex, one trailing dot.
+        serial:
+          type: integer
+          description: SOA serial from the uploaded zone.
+        catalogUpdated:
+          type: boolean
+          description: |
+            True when the catalog file did not contain this apex. The HTTP
+            status is 201 in that case and 200 otherwise. The controller has
+            not installed the zone yet.
+        nextExpireHint:
+          type: string
+          pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+          description: |
+            Earliest RRSIG expiration in the upload, UTC, format
+            `YYYY-MM-DDTHH:MM:SSZ`, with no fractional seconds.
+    SignedZone:
+      type: object
+      additionalProperties: true
+      required: [kind, apex, rrsets]
+      description: |
+        DNSSEC-signed zone. Signatures are `RRSIG` entries in `rrsets`, not a
+        JWS and not an RFC 8785 canonical-JSON signature. Members other than
+        `kind`, `apex`, and `rrsets` are ignored, including a top-level
+        signature object.
+      properties:
+        kind:
+          const: dnsauth#signedZone
+        apex:
+          type: string
+          description: Must normalise to the same name as the URL apex.
+        rrsets:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResourceRecordSet"
+    ResourceRecordSet:
+      type: object
+      additionalProperties: true
+      required: [kind, name, type, ttl, rrdatas]
+      description: Unknown members are ignored.
+      properties:
+        kind:
+          const: dns#resourceRecordSet
+        name:
+          type: string
+          description: Owner name. A missing trailing dot is added and does not make the name relative to the apex.
+        type:
+          type: string
+          description: |
+            DNS type mnemonic, such as `SOA` or `WALLET`. A JSON number is
+            coerced with `str` before it is parsed, so a numeric type code is
+            accepted when dnspython accepts that text.
+        ttl:
+          type: integer
+          minimum: 0
+          description: JSON integer. A JSON boolean is rejected. Bounds are checked later against `min_ttl` and `max_ttl`.
+        rrdatas:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: |
+            Presentation-format rdata. Unique by exact string, not by canonical
+            rdata. Blank or whitespace-only strings are rejected.
+          items:
+            type: string
+            minLength: 1
+            pattern: ".*\\S.*"
+    ZoneMetadata:
+      type: object
+      additionalProperties: false
+      required: [zones, catalogSerial]
+      properties:
+        zones:
+          type: array
+          description: Ascending apex order.
+          items:
+            $ref: "#/components/schemas/ZoneRow"
+        catalogSerial:
+          type: integer
+          description: SQLite catalog serial. Not the catalog-file serial that `GET /health` prefers.
+    ZoneRow:
+      type: object
+      additionalProperties: false
+      required:
+        - apex
+        - serial
+        - rrsig_max_expiry
+        - rrsig_min_expiry
+        - parent_ok
+        - parent_drift_since
+        - parent_zone
+      properties:
+        apex:
+          type: string
+        serial:
+          type: integer
+          description: SOA serial stored for the zone.
+        rrsig_max_expiry:
+          type: integer
+          description: Latest RRSIG expiration, unix time.
+        rrsig_min_expiry:
+          type: integer
+          description: Earliest RRSIG expiration, unix time.
+        parent_ok:
+          type: boolean
+        parent_drift_since:
+          type: [integer, "null"]
+          description: Unix time when parent drift was first seen, or null.
+        parent_zone:
+          type: [string, "null"]
+    DropRequest:
+      type: object
+      additionalProperties: true
+      required: [apexes]
+      description: Unknown members are ignored.
+      properties:
+        apexes:
+          type: array
+          minItems: 1
+          description: |
+            Non-empty list. Each entry is coerced with `str` and is not
+            normalised. A stored apex includes the trailing dot.
+          items: {}
+        reason:
+          description: |
+            Log text only. Omitted or any other falsy JSON value is logged as
+            `dropped`. Any other value is coerced with `str`. Not returned.
+    DropResult:
+      type: object
+      additionalProperties: false
+      required: [dropped]
+      properties:
+        dropped:
+          type: array
+          items:
+            type: string
+          description: Request apex strings that matched the catalog or the database, in request order.
+    ParentStateRequest:
+      type: object
+      additionalProperties: true
+      required: [apex]
+      description: Unknown members are ignored.
+      properties:
+        apex:
+          description: |
+            Required and truthy. Stored with `str()`, not normalised. A missing
+            value, null, false, 0, or `""` is HTTP 400.
+        ok:
+          description: |
+            Python truthiness, not a JSON-boolean check. Omitted is false.
+            JSON false, null, 0, and `""` are false. Any other value is true.
+        drift_since:
+          description: |
+            Omitted or null is stored as null. Any other value is passed to
+            `int()`. A fractional number is truncated. A value `int()` rejects
+            is not a JSON error.
+    ParentStateResult:
+      type: object
+      additionalProperties: false
+      required: [ok]
+      properties:
+        ok:
+          const: true

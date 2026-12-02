@@ -1,0 +1,7 @@
+# OpenAPI rules for openapi.yaml. Error severity fails CI.
+extends:
+  - spectral:oas
+
+rules:
+  # The repository does not publish a contact address.
+  info-contact: off
