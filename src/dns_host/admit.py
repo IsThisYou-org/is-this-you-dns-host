@@ -20,7 +20,7 @@ from dns_host.pipeline import (
     parent_checks,
     verify_signatures,
 )
-from dns_host.zone import parse_upload
+from dns_host.zone import parse_upload, submitted_record_count
 
 # Only failures that depend on the parent alone are cached per apex. A DS or
 # NS set mismatch also depends on the uploaded zone, so a corrected upload
@@ -49,6 +49,10 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
             message=error.message)
         raise error
     try:
+        # Record count, then how often this apex may be submitted. Both run
+        # before the catalog, rdata parsing, DNSSEC, and any parent lookup.
+        _reject_oversized_zone(body, settings)
+        _enforce_zone_update_rate(settings, store, url_apex.to_text())
         # The API's serial check fails fast from the catalog the controller
         # publishes. The controller checks the serial again when it takes the
         # spool file. NOTIFY is the UDP process, not this function.
@@ -70,11 +74,21 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
                 settings.parent_query_window_seconds,
                 settings.now(),
         ):
-            raise ApiError(429, "rate_limited",
-                           "parent lookup budget exceeded")
+            raise _rate_limited(
+                "parent lookup budget exceeded",
+                limit="parent_query_budget",
+                rate=_rate(settings.parent_query_budget,
+                           settings.parent_query_window_seconds),
+            )
         lookup_started = time.perf_counter()
         try:
             delegation = parent_checks(zone, settings, lookup)
+            # The parent name is known here. Stop a flood of submissions
+            # under that parent before the DS re-check or signature work.
+            parent_name = delegation.parent_zone.to_text()
+            _enforce_parent_submit(settings, store, parent_name)
+            _enforce_parent_cap(settings, store, parent_name,
+                                url_apex.to_text())
             matched = ds_matches(zone, delegation, settings, lookup)
         except ApiError as exc:
             _remember_parent_failure(store, settings, url_apex.to_text(), exc)
@@ -88,8 +102,6 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
         store.incr("validate_ms_sum",
                    int((time.perf_counter() - crypto_started) * 1000))
         store.incr("validate_ms_count")
-        _enforce_parent_cap(settings, store, delegation.parent_zone.to_text(),
-                            url_apex.to_text())
         expiries = zone.rrsig_expiries()
         soa = zone.soa_rdata()
         soa_rrset = zone.get(dns_soa())
@@ -129,15 +141,98 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
         return payload, (201 if catalog_updated else 200)
     except ApiError as exc:
         store.incr(f"upload_fail_{exc.error}")
-        log(
-            "info",
-            "zone rejected",
-            apex=url_apex.to_text(),
-            error=exc.error,
-            client_ip=client_ip,
-            message=exc.message,
-        )
+        if exc.limit:
+            # One line. ``rate limited`` for a rate, ``zone rejected`` for
+            # the record cap. Fields the client does not need stay off the
+            # HTTP body.
+            log(
+                "info",
+                "rate limited" if exc.error == "rate_limited" else "zone rejected",
+                apex=url_apex.to_text(),
+                client_ip=client_ip,
+                error=exc.error,
+                limit=exc.limit,
+                records=exc.records,
+                rate=exc.rate,
+                parent=exc.parent,
+            )
+        else:
+            log(
+                "info",
+                "zone rejected",
+                apex=url_apex.to_text(),
+                error=exc.error,
+                client_ip=client_ip,
+                message=exc.message,
+            )
         raise
+
+
+def _reject_oversized_zone(body, settings) -> None:
+    """Refuse a zone with more than ``max_records`` data RRs.
+
+    ``RRSIG``, ``NSEC``, and ``NSEC3`` are not counted. ``DNSKEY`` is. The
+    check runs before rdata parsing, DNSSEC validation, and parent lookups.
+    """
+
+    count = submitted_record_count(body)
+    if count is None or count <= settings.max_records:
+        return
+    raise ApiError(
+        413,
+        "zone_too_big",
+        f"zone is too big: {count} records exceeds "
+        f"max_records={settings.max_records}",
+        limit="max_records",
+        records=count,
+    )
+
+
+def _enforce_zone_update_rate(settings, store, apex: str) -> None:
+    """How often one zone name may be submitted.
+
+    Uses the same SQLite ``rate_limit`` table as the per-IP upload limit.
+    ``0`` disables it. A rejection does not parse the zone or query the
+    parent.
+    """
+
+    if store.allow_rate(
+            f"zone:{apex}",
+            settings.zone_update_limit,
+            settings.zone_update_window_seconds,
+            settings.now(),
+    ):
+        return
+    raise _rate_limited(
+        "zone update rate limit exceeded",
+        limit="zone_update_limit",
+        rate=_rate(settings.zone_update_limit,
+                   settings.zone_update_window_seconds),
+    )
+
+
+def _enforce_parent_submit(settings, store, parent_zone: str) -> None:
+    """How often submissions under one parent zone are accepted.
+
+    Distinct from ``apexes_per_parent_per_day``, which counts distinct
+    apexes on a UTC day and is off unless configured. The bucket is
+    separate from the per-IP parent-lookup budget.
+    """
+
+    if store.allow_rate(
+            f"parent-zone:{parent_zone}",
+            settings.parent_submit_limit,
+            settings.parent_submit_window_seconds,
+            settings.now(),
+    ):
+        return
+    raise _rate_limited(
+        "parent zone submission rate limit exceeded",
+        limit="parent_submit_limit",
+        rate=_rate(settings.parent_submit_limit,
+                   settings.parent_submit_window_seconds),
+        parent=parent_zone,
+    )
 
 
 def _enforce_parent_budget(settings, store, client_ip: str) -> None:
@@ -160,7 +255,12 @@ def _enforce_parent_budget(settings, store, client_ip: str) -> None:
             settings.parent_query_window_seconds,
             settings.now(),
     ):
-        raise ApiError(429, "rate_limited", "parent lookup budget exceeded")
+        raise _rate_limited(
+            "parent lookup budget exceeded",
+            limit="parent_query_budget",
+            rate=_rate(settings.parent_query_budget,
+                       settings.parent_query_window_seconds),
+        )
 
 
 def _bucket_exhausted(store, bucket: str, limit: int, window: int,
@@ -197,9 +297,20 @@ def _enforce_parent_cap(settings, store, parent_zone: str, apex: str) -> None:
     if store.parent_day_has(parent_zone, apex, day):
         return
     if store.count_parent_day(parent_zone, day) >= cap:
-        raise ApiError(
-            429, "rate_limited",
-            "distinct apex cap for this parent has been reached today")
+        raise _rate_limited(
+            "distinct apex cap for this parent has been reached today",
+            limit="apexes_per_parent_per_day",
+            rate=f"{cap}/day",
+            parent=parent_zone,
+        )
+
+
+def _rate(limit: int, window: int) -> str:
+    return f"{limit}/{window}s"
+
+
+def _rate_limited(message: str, **fields) -> ApiError:
+    return ApiError(429, "rate_limited", message, **fields)
 
 
 def dns_soa():

@@ -163,6 +163,61 @@ def document_to_zone(apex: dns.name.Name, document: dict) -> ParsedZone:
     return parsed
 
 
+# Produced by signing. DNSKEY is published data and counts. NSEC3PARAM is
+# the zone's denial parameter and counts. These three do not.
+_UNCOUNTED_TYPES = frozenset({
+    int(dns.rdatatype.RRSIG),
+    int(dns.rdatatype.NSEC),
+    int(dns.rdatatype.NSEC3),
+})
+
+
+def _counts_toward_zone_size(type_value) -> bool:
+    """False only for RRSIG, NSEC and NSEC3. DNSKEY counts."""
+
+    if isinstance(type_value, bool) or not isinstance(type_value, (int, str)):
+        return True
+    if isinstance(type_value, int):
+        return type_value not in _UNCOUNTED_TYPES
+    text = type_value.strip()
+    if not text:
+        return True
+    if text.isdigit():
+        return int(text) not in _UNCOUNTED_TYPES
+    try:
+        rdtype = dns.rdatatype.from_text(text)
+    except Exception:
+        return True
+    return int(rdtype) not in _UNCOUNTED_TYPES
+
+
+def submitted_record_count(body: object) -> int | None:
+    """How many data resource records the upload contains.
+
+    Each ``rrdatas`` entry is one record, except ``RRSIG``, ``NSEC``, and
+    ``NSEC3``. ``DNSKEY`` counts. The type is read from the RRset's ``type``
+    field. Rdata is not parsed and signatures are not checked. Returns None
+    when the body is not a zone document, so the parser can report the
+    structural error.
+    """
+
+    if not isinstance(body, dict):
+        return None
+    rrsets = body.get("rrsets")
+    if not isinstance(rrsets, list):
+        return None
+    total = 0
+    for item in rrsets:
+        if not isinstance(item, dict):
+            continue
+        if not _counts_toward_zone_size(item.get("type")):
+            continue
+        rrdatas = item.get("rrdatas")
+        if isinstance(rrdatas, list):
+            total += len(rrdatas)
+    return total
+
+
 def parse_upload(body: dict, url_apex: dns.name.Name) -> ParsedZone:
     if not isinstance(body, dict):
         raise ApiError(400, "bad_request", "JSON body must be an object")

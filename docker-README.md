@@ -82,6 +82,8 @@ Port 80, NSD (`0.0.0.0:53`), `/opt/data`, and the ICANN trust-anchor file (`/app
 
 `allow-domains` matches whole labels after lower-casing and stripping a trailing dot. `isthisyou.me` allows `james.isthisyou.me` and `a.b.isthisyou.me`, and refuses `isthisyou.me` and `notisthisyou.me`. The check runs before any other validation, database work, or DNS lookup. A missing or empty list allows every domain.
 
+Uploads are also capped at `max_records` data resource records (default 100). Each `rrdatas` entry counts, except `RRSIG`, `NSEC`, and `NSEC3`. `DNSKEY` counts. A larger zone is HTTP 413 `zone_too_big` and is rejected before DNSSEC validation or parent lookups. Submission rates on top of that cap: 30 per source IP per minute, 10 per zone per 10 minutes, and 30 per parent zone per minute. `0` disables a rate. The source IP is the address nginx puts in `X-Real-IP`. nginx reads `X-Forwarded-For` only when the connecting address is in `trusted_proxies`.
+
 Admission uses HTTPS to `resolver_base_url`. The container does not send its own DNS queries for lookups. If `secondaries` is set, NSD sends NOTIFY by UDP to each configured address. A TLD the ICANN root answers NXDOMAIN for is read from the resolver's local Handshake data. There is no Handshake trust-anchor setting.
 
 `GET /config` is unauthenticated. It returns `{"ns": [...]}` from `service_ns`, in that order, with `Cache-Control: public, max-age=300`.

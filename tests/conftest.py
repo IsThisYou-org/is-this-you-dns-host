@@ -69,6 +69,8 @@ def settings(tmp_path: Path, clock, lab, monkeypatch):
         now_fn=clock,
         rate_limit_requests=100,
         parent_query_budget=100,
+        zone_update_limit=100,
+        parent_submit_limit=100,
     )
 
 

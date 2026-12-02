@@ -60,8 +60,9 @@ TRUST_ANCHOR_FILE = Path("/app/deploy/root-anchors.ds")
 _TIME_MAX = 2**31 - 1
 _COUNT_MAX = 1000000
 
-# 0 disables rate_limit_requests, parent_query_budget, and
-# apexes_per_parent_per_day. Other counters and durations stay positive.
+# 0 disables rate_limit_requests, parent_query_budget,
+# apexes_per_parent_per_day, zone_update_limit, and parent_submit_limit.
+# max_records stays at least 1. A missing max_records is 100.
 _INT_FIELDS: dict[str, tuple[int, int, int]] = {
     "gunicorn_workers": (3, 1, 1024),
     "axfr_children": (5, 1, 1024),
@@ -70,8 +71,13 @@ _INT_FIELDS: dict[str, tuple[int, int, int]] = {
     "max_rrsets": (2000, 1, _COUNT_MAX),
     "max_names": (1000, 1, _COUNT_MAX),
     "max_rdata_bytes": (4096, 1, 65535),
+    "max_records": (100, 1, _COUNT_MAX),
     "rate_limit_requests": (30, 0, _COUNT_MAX),
     "rate_limit_window_seconds": (60, 1, _TIME_MAX),
+    "zone_update_limit": (10, 0, _COUNT_MAX),
+    "zone_update_window_seconds": (600, 1, _TIME_MAX),
+    "parent_submit_limit": (30, 0, _COUNT_MAX),
+    "parent_submit_window_seconds": (60, 1, _TIME_MAX),
     "parent_query_budget": (15, 0, _COUNT_MAX),
     "parent_query_window_seconds": (60, 1, _TIME_MAX),
     "max_doh_queries_per_walk": (32, 1, 10000),
@@ -359,8 +365,13 @@ class Settings:
     max_rrsets: int = 2000
     max_names: int = 1000
     max_rdata_bytes: int = 4096
+    max_records: int = 100
     rate_limit_requests: int = 30
     rate_limit_window_seconds: int = 60
+    zone_update_limit: int = 10
+    zone_update_window_seconds: int = 600
+    parent_submit_limit: int = 30
+    parent_submit_window_seconds: int = 60
     parent_query_budget: int = 15
     parent_query_window_seconds: int = 60
     max_doh_queries_per_walk: int = 32
@@ -517,8 +528,13 @@ class Settings:
             max_rrsets=ints["max_rrsets"],
             max_names=ints["max_names"],
             max_rdata_bytes=ints["max_rdata_bytes"],
+            max_records=ints["max_records"],
             rate_limit_requests=ints["rate_limit_requests"],
             rate_limit_window_seconds=ints["rate_limit_window_seconds"],
+            zone_update_limit=ints["zone_update_limit"],
+            zone_update_window_seconds=ints["zone_update_window_seconds"],
+            parent_submit_limit=ints["parent_submit_limit"],
+            parent_submit_window_seconds=ints["parent_submit_window_seconds"],
             parent_query_budget=ints["parent_query_budget"],
             parent_query_window_seconds=ints["parent_query_window_seconds"],
             max_doh_queries_per_walk=ints["max_doh_queries_per_walk"],

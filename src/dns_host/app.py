@@ -116,10 +116,20 @@ def create_app(settings: Settings | None = None,
                 settings.now(),
         ):
             store.incr("upload_fail_rate_limited")
-            log("info",
+            try:
+                shown = normalise_apex(apex).to_text()
+            except ApiError:
+                shown = apex
+            log(
+                "info",
                 "rate limited",
+                apex=shown,
                 client_ip=client_ip,
-                error="rate_limited")
+                error="rate_limited",
+                limit="rate_limit_requests",
+                rate=(f"{settings.rate_limit_requests}/"
+                      f"{settings.rate_limit_window_seconds}s"),
+            )
             return jsonify(error="rate_limited",
                            message="upload rate limit exceeded"), 429
         content_type = request.content_type or ""
@@ -263,9 +273,22 @@ class _PayloadTooLarge(Exception):
 
 
 def _client_ip() -> str:
+    """Address used for the per-IP submission limit.
+
+    gunicorn only accepts connections from the in-container nginx, which is
+    on loopback. That nginx writes the client address into ``X-Real-IP``
+    after its real-ip module has applied ``X-Forwarded-For``. The module
+    does that only when the immediate peer is in ``trusted_proxies``. A
+    client that connects straight to nginx cannot choose the address by
+    sending either header: with no trusted proxy, ``$remote_addr`` stays the
+    TCP peer, and that is what nginx copies.
+
+    This process does not read ``X-Forwarded-For`` itself. gunicorn's peer
+    is always loopback, never the external proxy, so gating that header on
+    ``trusted_proxies`` here would collapse every client onto ``127.0.0.1``.
+    """
+
     remote = request.remote_addr or ""
-    # Gunicorn is bound to loopback and nginx overwrites X-Real-IP, so the
-    # header is only honoured from the local proxy.
     if _is_loopback(remote):
         forwarded = (request.headers.get("X-Real-IP") or "").strip()
         if forwarded:
