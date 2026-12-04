@@ -93,6 +93,8 @@ The spool is a queue of uniquely named job files, one per upload, so it stays a 
 
 ### HTTP
 
+The HTTP API is specified in [`openapi.yaml`](openapi.yaml) (OpenAPI 3.1). That file follows the handlers in `src/dns_host/app.py`, the nginx listeners in `src/dns_host/render_nginx.py`, and the admission errors those handlers return. It does not add a field or a status the code does not implement. Continuous integration lints it with Spectral.
+
 nginx presents each application tree as `/api/` on its own listener.
 
 * External, port 80: `GET /health`, `GET /config`, `POST /api/v1/zones/{apex}`, and the same paths under `/ext/` on gunicorn. `/metrics` is not on this listener.
@@ -288,7 +290,7 @@ pip install -r requirements-dev.txt
 python3 -m pytest
 ```
 
-The tests generate and sign fixture zones (algorithm 13 and 15, NSEC3). They do not use the network. GitHub Actions runs the tests, ruff (pyflakes), and a read-only container boot that checks HTTP, the public DNS port, and an empty `docker diff`.
+The tests generate and sign fixture zones (algorithm 13 and 15, NSEC3). They do not use the network. GitHub Actions runs the tests, ruff (pyflakes), an OpenAPI lint of `openapi.yaml`, and a read-only container boot that checks HTTP, the public DNS port, and an empty `docker diff`.
 
 Dev dependencies are pip-installed on the workstation and in CI. The image does not use pip: Alpine 3.24 supplies `py3-flask`, `py3-gunicorn`, `py3-dnspython`, `py3-cryptography`, and `py3-yaml`.
 
