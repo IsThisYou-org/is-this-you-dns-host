@@ -34,11 +34,13 @@ NSEC3 = int(dns.rdatatype.NSEC3)
 NSEC = int(dns.rdatatype.NSEC)
 RRSIG = int(dns.rdatatype.RRSIG)
 CNAME = int(dns.rdatatype.CNAME)
+DNAME = int(dns.rdatatype.DNAME)
 A = int(dns.rdatatype.A)
 AAAA = int(dns.rdatatype.AAAA)
 URI = int(dns.rdatatype.URI)
 APEX_ONLY = {SOA, DNSKEY, NSEC3PARAM}
-APEX_ONLY_DATA = {URI, WALLET_TYPE}
+# WALLET stays at the apex. URI is the apex or _icon.<apex> (RFC 7553).
+APEX_ONLY_DATA = {WALLET_TYPE}
 ALLOWED_DNSKEY_ALGS = {13, 15}
 
 
@@ -109,6 +111,11 @@ def check_types_and_ttl(zone: ParsedZone, settings) -> None:
                 NSEC3PARAM: "bad_nsec3param"
             }[rdtype]
             raise _err(422, code, f"{text} is only permitted at the apex")
+        if int(rdtype) == URI and not _uri_name_allowed(name, zone.apex):
+            raise _err(
+                422, "type_not_allowed",
+                "URI is only permitted at the zone apex or at "
+                f"{_icon_uri_name(zone.apex).to_text()}")
         if int(rdtype) in APEX_ONLY_DATA and name != zone.apex:
             raise _err(422, "type_not_allowed",
                        f"{text} is only permitted at the zone apex")
@@ -124,16 +131,51 @@ def check_types_and_ttl(zone: ParsedZone, settings) -> None:
             )
         for rdata in rrset:
             _check_rdata_length(rdata, name, "RRSIG", settings)
-    by_name: dict = {}
+    # NSEC and NSEC3 are denial names, not data a DNAME occludes. NSD skips
+    # an NSEC3-only node in the same way, so an apex DNAME can still be signed.
+    by_name: dict[dns.name.Name, set[int]] = {}
     for (name, rdtype) in zone.rrsets:
         if rdtype in (NSEC3, NSEC):
             continue
         by_name.setdefault(name, set()).add(rdtype)
+    dname_owners = [name for name, types in by_name.items() if DNAME in types]
     for name, types in by_name.items():
         if CNAME in types and types - {CNAME}:
             raise _err(
                 422, "type_not_allowed",
                 f"CNAME at {name} shares its owner name with other data")
+        blocker = _occluding_dname(name, dname_owners)
+        if blocker is not None:
+            shown = min(types, key=type_name)
+            raise _err(
+                422, "type_not_allowed",
+                f"{type_name(shown)} at {name} is occluded by DNAME at {blocker}"
+            )
+
+
+def _icon_uri_name(apex: dns.name.Name) -> dns.name.Name:
+    return dns.name.from_text("_icon", origin=apex)
+
+
+def _uri_name_allowed(name: dns.name.Name, apex: dns.name.Name) -> bool:
+    return name == apex or name == _icon_uri_name(apex)
+
+
+def _occluding_dname(name: dns.name.Name,
+                     owners: list[dns.name.Name]) -> dns.name.Name | None:
+    """Closest DNAME strictly above ``name``, or None.
+
+    Records at the DNAME owner itself are not occluded. ``is_subdomain``
+    is true of the name and of every name below it.
+    """
+
+    blocker = None
+    for owner in owners:
+        if name == owner or not name.is_subdomain(owner):
+            continue
+        if blocker is None or len(owner) > len(blocker):
+            blocker = owner
+    return blocker
 
 
 def _check_rdata_length(rdata, name, text, settings) -> None:

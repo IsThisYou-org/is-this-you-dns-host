@@ -451,7 +451,7 @@ paths:
         | 413 | `zone_too_big` | Data-record count is above `max_records`. |
         | 422 | `bad_label` | Name fails the label rules. |
         | 422 | `name_out_of_bailiwick` | Owner name is outside the apex. |
-        | 422 | `type_not_allowed` | Type policy, including plain NSEC, non-apex NS, URI, or WALLET, or a CNAME beside other data. |
+        | 422 | `type_not_allowed` | Type policy, including plain NSEC, non-apex NS, URI outside the apex and `_icon.<apex>`, non-apex WALLET, a CNAME beside other data, or data strictly below a DNAME. |
         | 422 | `duplicate_rrset` | Duplicate owner and type, or RRSIG TTLs that disagree. |
         | 422 | `bad_soa` | Not exactly one SOA at the apex. |
         | 422 | `serial_in_future` | SOA serial is too far ahead of the clock. |
@@ -470,12 +470,18 @@ paths:
         | 429 | `rate_limited` | One of the limits above. |
         | 503 | `parent_lookup_unavailable` | Resolver or parent nameservers did not answer. |
 
-        User zones are NSEC3. Plain NSEC is `type_not_allowed`. `URI` and
-        `WALLET` (IANA 262) are accepted only at the apex. WALLET rdata is two
-        character-strings (type, identifier) or four (type, identifier,
-        description, sort order). Obsolete, experimental, and private-use types
-        are `type_not_allowed` before signature checks. The type allow-list
-        defaults to the current standard zone types plus WALLET.
+        User zones are NSEC3. Plain NSEC is `type_not_allowed`. `DNAME` is
+        accepted, including `keys.<apex>` pointing outside the zone. Data at
+        a name strictly below a DNAME owner is `type_not_allowed`, because
+        DNS would not serve it. Records at the DNAME owner are accepted,
+        except a CNAME beside other data. NSEC3 records are the denial chain,
+        not occluded data. `WALLET` (IANA 262) is accepted only at the apex.
+        `URI` is accepted at the apex and at `_icon.<apex>` (RFC 7553).
+        WALLET rdata is two character-strings (type, identifier) or four
+        (type, identifier, description, sort order). Obsolete, experimental,
+        and private-use types are `type_not_allowed` before signature checks.
+        The type allow-list defaults to the current standard zone types plus
+        WALLET.
       requestBody:
         required: false
         description: |
