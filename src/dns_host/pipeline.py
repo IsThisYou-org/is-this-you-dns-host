@@ -41,7 +41,9 @@ URI = int(dns.rdatatype.URI)
 APEX_ONLY = {SOA, DNSKEY, NSEC3PARAM}
 # WALLET stays at the apex. URI is the apex or _icon.<apex> (RFC 7553).
 APEX_ONLY_DATA = {WALLET_TYPE}
-ALLOWED_DNSKEY_ALGS = {13, 15}
+# Uploaded DNSKEY and RRSIG: ECDSAP256SHA256, ECDSAP384SHA384, Ed25519.
+# The parent chain is not limited to this set. The ICANN root is algorithm 8.
+ALLOWED_DNSKEY_ALGS = {13, 14, 15}
 
 
 def _err(status: int, error: str, message: str) -> ApiError:
@@ -193,20 +195,38 @@ def check_dnskey(zone: ParsedZone) -> None:
     if rrset is None or len(rrset) == 0:
         raise _err(422, "bad_dnskey", "apex DNSKEY RRset is missing")
     saw_ksk = False
+    ksk_algs = set()
+    zsk_algs = set()
     for key in rrset:
-        if int(key.algorithm) not in ALLOWED_DNSKEY_ALGS or int(
-                key.protocol) != 3:
-            raise _err(422, "bad_dnskey",
-                       "DNSKEY must use protocol 3 and algorithm 13 or 15")
+        algorithm = int(key.algorithm)
+        if algorithm not in ALLOWED_DNSKEY_ALGS or int(key.protocol) != 3:
+            raise _err(
+                422, "bad_dnskey",
+                "DNSKEY must use protocol 3 and algorithm 13, 14, or 15")
         flags = int(key.flags)
         if flags not in (256, 257):
             raise _err(422, "bad_dnskey",
                        "DNSKEY flags must be 256 (ZSK) or 257 (KSK)")
         if flags == 257:
             saw_ksk = True
+            ksk_algs.add(algorithm)
+        else:
+            zsk_algs.add(algorithm)
     if not saw_ksk:
         raise _err(422, "bad_dnskey",
                    "apex DNSKEY set has no SEP/KSK (flags 257)")
+    # RFC 4035 section 2.2 and RFC 6840 section 5.11: every algorithm in
+    # the DNSKEY set has to sign the zone. The KSK and the ZSK therefore
+    # use the same algorithm.
+    if zsk_algs and ksk_algs != zsk_algs:
+        raise _err(
+            422, "bad_dnskey", "KSK and ZSK algorithms differ "
+            f"(KSK {_algorithm_list(ksk_algs)}; ZSK {_algorithm_list(zsk_algs)})"
+        )
+
+
+def _algorithm_list(algorithms) -> str:
+    return ", ".join(str(item) for item in sorted(algorithms))
 
 
 def check_rrsig_meta(zone: ParsedZone, settings) -> None:
@@ -241,7 +261,7 @@ def _check_one_sig(sig, name, rdtype, ttl, keytags, apex, now,
                    f"RRSIG at {name} covers the wrong type")
     if int(sig.algorithm) not in ALLOWED_DNSKEY_ALGS:
         raise _err(422, "rrsig_key_mismatch",
-                   f"RRSIG at {name} is not algorithm 13 or 15")
+                   f"RRSIG at {name} is not algorithm 13, 14, or 15")
     if sig.signer.canonicalize() != apex.canonicalize():
         raise _err(422, "rrsig_key_mismatch",
                    f"RRSIG at {name} signer is not the apex")
