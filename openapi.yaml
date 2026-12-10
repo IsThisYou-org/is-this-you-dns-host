@@ -457,7 +457,7 @@ paths:
         | 422 | `serial_in_future` | SOA serial is too far ahead of the clock. |
         | 422 | `serial_stale` | SOA serial is older than the freshness window. |
         | 422 | `ttl_out_of_range` | TTL outside the configured bounds. |
-        | 422 | `bad_dnskey` | DNSKEY set is missing, or not protocol 3, algorithm 13 or 15, flags 256 or 257, with a flags-257 KSK. |
+        | 422 | `bad_dnskey` | DNSKEY set is missing, or not protocol 3, algorithm 13, 14, or 15, flags 256 or 257, with a flags-257 KSK. |
         | 422 | `bad_nsec3param` | NSEC3PARAM is missing or not RFC 9276 (algorithm 1, flags 0, iterations 0, empty salt). |
         | 422 | `nsec3_chain_broken` | NSEC3 set does not cover the zone as a single closed chain. |
         | 422 | `rrsig_incomplete` | A covered set has no RRSIG, or an RRSIG covers a set that is absent. |

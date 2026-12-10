@@ -41,7 +41,9 @@ URI = int(dns.rdatatype.URI)
 APEX_ONLY = {SOA, DNSKEY, NSEC3PARAM}
 # WALLET stays at the apex. URI is the apex or _icon.<apex> (RFC 7553).
 APEX_ONLY_DATA = {WALLET_TYPE}
-ALLOWED_DNSKEY_ALGS = {13, 15}
+# Uploaded DNSKEY and RRSIG: ECDSAP256SHA256, ECDSAP384SHA384, Ed25519.
+# The parent chain is not limited to this set. The ICANN root is algorithm 8.
+ALLOWED_DNSKEY_ALGS = {13, 14, 15}
 
 
 def _err(status: int, error: str, message: str) -> ApiError:
@@ -196,8 +198,9 @@ def check_dnskey(zone: ParsedZone) -> None:
     for key in rrset:
         if int(key.algorithm) not in ALLOWED_DNSKEY_ALGS or int(
                 key.protocol) != 3:
-            raise _err(422, "bad_dnskey",
-                       "DNSKEY must use protocol 3 and algorithm 13 or 15")
+            raise _err(
+                422, "bad_dnskey",
+                "DNSKEY must use protocol 3 and algorithm 13, 14, or 15")
         flags = int(key.flags)
         if flags not in (256, 257):
             raise _err(422, "bad_dnskey",
@@ -241,7 +244,7 @@ def _check_one_sig(sig, name, rdtype, ttl, keytags, apex, now,
                    f"RRSIG at {name} covers the wrong type")
     if int(sig.algorithm) not in ALLOWED_DNSKEY_ALGS:
         raise _err(422, "rrsig_key_mismatch",
-                   f"RRSIG at {name} is not algorithm 13 or 15")
+                   f"RRSIG at {name} is not algorithm 13, 14, or 15")
     if sig.signer.canonicalize() != apex.canonicalize():
         raise _err(422, "rrsig_key_mismatch",
                    f"RRSIG at {name} signer is not the apex")
