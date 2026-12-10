@@ -1,7 +1,8 @@
 """DNSSEC algorithms 13 (P-256), 14 (P-384), and 15 (Ed25519).
 
 Key generation defaults to algorithm 13. Admission accepts 13, 14, and 15.
-A P-384 signature still verifies when the other keys were made by that default.
+The KSK and the ZSK of one zone use the same algorithm. A P-384 zone still
+verifies when the parent chain was signed with the default P-256 keys.
 """
 
 import dns.dnssec
@@ -69,14 +70,19 @@ def test_p384_parent_chain_verifies_default_p256_zone(env):
     assert response.status_code == 201, response.get_json()
 
 
-def test_p256_ksk_and_p384_zsk_are_both_verified(env):
-    """One zone: default P-256 KSK and a P-384 ZSK. Both signatures verify."""
+def test_p256_ksk_and_p384_zsk_are_rejected(env):
+    """One zone may not use algorithm 13 on the KSK and 14 on the ZSK."""
 
     env.lab.child_zsk_priv, env.lab.child_zsk = generate_key(256, 14)
     assert int(env.lab.child_ksk.algorithm) == 13
     assert int(env.lab.child_zsk.algorithm) == 14
     response = post(env, env.lab.zone())
-    assert response.status_code == 201, response.get_json()
+    assert response.status_code == 422, response.get_json()
+    payload = response.get_json()
+    assert payload["error"] == "bad_dnskey"
+    message = payload["message"]
+    assert message == "KSK and ZSK algorithms differ (KSK 13; ZSK 14)"
+    assert env.lab.calls == []
 
 
 @pytest.mark.parametrize("algorithm", [8, 16])

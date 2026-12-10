@@ -195,9 +195,11 @@ def check_dnskey(zone: ParsedZone) -> None:
     if rrset is None or len(rrset) == 0:
         raise _err(422, "bad_dnskey", "apex DNSKEY RRset is missing")
     saw_ksk = False
+    ksk_algs = set()
+    zsk_algs = set()
     for key in rrset:
-        if int(key.algorithm) not in ALLOWED_DNSKEY_ALGS or int(
-                key.protocol) != 3:
+        algorithm = int(key.algorithm)
+        if algorithm not in ALLOWED_DNSKEY_ALGS or int(key.protocol) != 3:
             raise _err(
                 422, "bad_dnskey",
                 "DNSKEY must use protocol 3 and algorithm 13, 14, or 15")
@@ -207,9 +209,24 @@ def check_dnskey(zone: ParsedZone) -> None:
                        "DNSKEY flags must be 256 (ZSK) or 257 (KSK)")
         if flags == 257:
             saw_ksk = True
+            ksk_algs.add(algorithm)
+        else:
+            zsk_algs.add(algorithm)
     if not saw_ksk:
         raise _err(422, "bad_dnskey",
                    "apex DNSKEY set has no SEP/KSK (flags 257)")
+    # RFC 4035 section 2.2 and RFC 6840 section 5.11: every algorithm in
+    # the DNSKEY set has to sign the zone. The KSK and the ZSK therefore
+    # use the same algorithm.
+    if zsk_algs and ksk_algs != zsk_algs:
+        raise _err(
+            422, "bad_dnskey", "KSK and ZSK algorithms differ "
+            f"(KSK {_algorithm_list(ksk_algs)}; ZSK {_algorithm_list(zsk_algs)})"
+        )
+
+
+def _algorithm_list(algorithms) -> str:
+    return ", ".join(str(item) for item in sorted(algorithms))
 
 
 def check_rrsig_meta(zone: ParsedZone, settings) -> None:
