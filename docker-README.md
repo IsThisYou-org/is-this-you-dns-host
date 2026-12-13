@@ -64,7 +64,7 @@ Publish port 9100 only on the network where Prometheus runs. The service does no
 
 `/opt/data/etc/config.yaml` is the configuration. Unknown keys are rejected. A repeated key is a warning: both line numbers are logged and the later value wins. The YAML file is not filled in from the environment.
 
-`service_ns` must be set or the process will not start. Every name in that list must appear in the uploaded apex NS and in the parent delegation.
+`service_ns` must be set or the process will not start. Every name in that list must appear in the uploaded apex NS and in a parent referral. An answer-section child NS skips that parent comparison when this service hosts the parent zone or the zone is already in the catalog.
 
 | Key | Default | Role |
 | --- | --- | --- |

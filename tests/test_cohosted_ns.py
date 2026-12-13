@@ -2,14 +2,17 @@
 
 A query for the child NS then returns the child zone's apex NS in the
 answer section. Admission skips ``parent_ns_incomplete`` and
-``ns_set_mismatch`` only when that section and an overlap between the
-parent zone's own NS and ``service_ns`` are both true. DS and signature
-checks still run.
+``ns_set_mismatch`` when that section is set and either the parent zone's
+own NS overlaps ``service_ns``, or the zone is already in the catalog.
+Vanity hostnames for the same servers do not overlap ``service_ns``.
+DS and signature checks still run. A referral in the authority section
+is always compared.
 """
 
 import dns.rrset
 import pytest
 
+from dns_host.catalogfile import Catalog
 from dns_host.chain import authenticate_parent
 from dns_host.dnskey_cache import get_process_cache
 from tests.conftest import post
@@ -60,11 +63,38 @@ def _child_targets(env, shape):
     return _service_names(env) + [_EXTRA]
 
 
-def _upload(env, *, tamper=None, ns_names=None):
+def _upload(env, *, tamper=None, ns_names=None, serial=None):
     kwargs = {"ns_names": ns_names if ns_names is not None else _service_names(env)}
     if tamper is not None:
         kwargs["tamper"] = tamper
+    if serial is not None:
+        kwargs["serial"] = serial
     return post(env, env.lab.zone(**kwargs))
+
+
+def _parent_ns_separate_from_service(env):
+    parent = {name.canonicalize() for name in env.lab.parent_ns}
+    service = {name.canonicalize() for name in env.settings.service_ns}
+    assert not parent & service
+
+
+def _host_zone(env):
+    """Install the zone so the next upload updates a catalog member.
+
+    The parent zone's NS names stay distinct from ``service_ns``.
+    """
+
+    _parent_ns_separate_from_service(env)
+    response = post(env, env.lab.zone())
+    assert response.status_code == 201, response.get_json()
+    catalog = Catalog(env.settings)
+    catalog.load()
+    assert catalog.has(env.lab.apex.to_text())
+    env.lab.calls.clear()
+
+
+def _update_serial(env) -> int:
+    return env.clock.t + 10
 
 
 @pytest.mark.parametrize("shape", ["incomplete", "extra"])
@@ -98,11 +128,81 @@ def test_cohosted_authority_referral_still_checks_ns(env, shape, status, error):
         ("extra", 422, "ns_set_mismatch"),
     ],
 )
-def test_answer_ns_without_cohosting_still_checks_ns(env, shape, status, error):
+def test_unhosted_nonoverlapping_answer_ns_still_checks_ns(env, shape, status, error):
+    _parent_ns_separate_from_service(env)
+    catalog = Catalog(env.settings)
+    catalog.load()
+    assert not catalog.has(env.lab.apex.to_text())
     _put_child_ns(env, _child_targets(env, shape), "answer")
     response = _upload(env)
     assert response.status_code == status, response.get_json()
     assert response.get_json()["error"] == error
+
+
+@pytest.mark.parametrize("shape", ["incomplete", "extra"])
+def test_already_hosted_vanity_answer_ns_skips_parent_ns_checks(env, shape):
+    _host_zone(env)
+    _put_child_ns(env, _child_targets(env, shape), "answer")
+    response = _upload(env, serial=_update_serial(env))
+    assert response.status_code == 200, response.get_json()
+    assert response.get_json()["catalogUpdated"] is False
+    assert any(call["type"] == "DS" and call["name"] == env.lab.apex.to_text() for call in env.lab.calls)
+
+
+@pytest.mark.parametrize(
+    ("shape", "status", "error"),
+    [
+        ("incomplete", 403, "parent_ns_incomplete"),
+        ("extra", 422, "ns_set_mismatch"),
+    ],
+)
+def test_already_hosted_authority_referral_still_checks_ns(env, shape, status, error):
+    _host_zone(env)
+    _put_child_ns(env, _child_targets(env, shape), "authority")
+    response = _upload(env, serial=_update_serial(env))
+    assert response.status_code == status, response.get_json()
+    assert response.get_json()["error"] == error
+
+
+@pytest.mark.parametrize(
+    ("ds", "error"),
+    [
+        ("missing", "parent_ds_missing"),
+        ("mismatch", "parent_ds_mismatch"),
+    ],
+)
+def test_already_hosted_vanity_answer_ns_still_checks_ds(env, ds, error):
+    _host_zone(env)
+    env.lab.publish(ds=ds)
+    _put_child_ns(env, _child_targets(env, "incomplete"), "answer")
+    response = _upload(env, serial=_update_serial(env))
+    assert response.status_code == 403, response.get_json()
+    assert response.get_json()["error"] == error
+
+
+def test_already_hosted_vanity_answer_ns_still_verifies_signatures(env):
+    _host_zone(env)
+    _put_child_ns(env, _child_targets(env, "incomplete"), "answer")
+    response = _upload(
+        env,
+        serial=_update_serial(env),
+        tamper=f"_auth.7e9a2f4c8b1d.{env.lab.apex.to_text()}",
+    )
+    assert response.status_code == 422, response.get_json()
+    assert response.get_json()["error"] == "zone_validation_failed"
+
+
+def test_already_hosted_vanity_answer_ns_still_requires_apex_service_ns(env):
+    _host_zone(env)
+    _put_child_ns(env, _child_targets(env, "incomplete"), "answer")
+    response = _upload(
+        env,
+        ns_names=[env.lab.service_ns[0].to_text()],
+        serial=_update_serial(env),
+    )
+    assert response.status_code == 422, response.get_json()
+    assert response.get_json()["error"] == "apex_ns_incomplete"
+    assert env.lab.calls == []
 
 
 def test_cohosted_answer_ns_still_requires_apex_service_ns(env):

@@ -361,19 +361,23 @@ def offline_checks(zone: ParsedZone, settings, held_serial: int | None) -> int:
     return serial
 
 
-def parent_checks(zone: ParsedZone, settings, lookup) -> Delegation:
+def parent_checks(zone: ParsedZone, settings, lookup, already_hosted: bool = False) -> Delegation:
     delegation = authenticate_parent(lookup, settings, zone.apex)
-    # A co-hosted parent answers the child NS from the zone it already
-    # serves, so that RRset is the previous apex NS. The parent's delegation
-    # is not visible in that answer, and requiring it to match blocks the
-    # replacement upload. DS stays on the parent side of the cut and is
-    # checked below either way.
-    if _cohosted_child_answer(delegation, settings):
+    # An answer-section child NS is the apex NS of a zone the queried
+    # nameserver already serves, so it is the previous apex set rather than
+    # the parent's referral. Requiring it to match blocks the replacement
+    # upload. The skip applies when this service hosts the parent (its NS
+    # shares a name with service_ns) or the zone is already in the catalog.
+    # Vanity hostnames for the same servers do not share a name with
+    # service_ns. A referral in the authority section is always compared.
+    # DS stays on the parent side of the cut and is checked below either way.
+    if _skip_parent_ns_set(delegation, settings, already_hosted):
         log(
             "info",
-            "skipping parent NS set check for a co-hosted child answer",
+            "skipping parent NS set check for an answer-section child NS",
             apex=zone.apex.to_text(),
             parent=delegation.parent_zone.to_text(),
+            already_hosted=already_hosted,
         )
     else:
         _require_parent_ns_set(zone, delegation, settings)
@@ -382,15 +386,22 @@ def parent_checks(zone: ParsedZone, settings, lookup) -> Delegation:
     return delegation
 
 
-def _cohosted_child_answer(delegation: Delegation, settings) -> bool:
-    """True only when both co-hosting signals are present.
+def _skip_parent_ns_set(delegation: Delegation, settings, already_hosted: bool) -> bool:
+    """Skip the parent NS set checks for an answer-section child NS.
 
-    The parent zone's own NS shares a name with ``service_ns``, and the
-    child NS RRset was read from the answer section.
+    The child NS RRset was read from the answer section, and either the
+    parent zone's own NS shares a name with ``service_ns`` or the zone is
+    already in the catalog.
     """
 
     if not delegation.ns_from_answer:
         return False
+    if already_hosted:
+        return True
+    return _parent_zone_ns_overlaps_service(delegation, settings)
+
+
+def _parent_zone_ns_overlaps_service(delegation: Delegation, settings) -> bool:
     service = {name.canonicalize() for name in settings.service_ns}
     parent = set()
     for name in delegation.parent_zone_ns or []:
