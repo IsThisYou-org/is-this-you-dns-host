@@ -60,6 +60,12 @@ class Delegation:
     # Kept so the DS can be asked of the parent again if it looks stale.
     parent_keys: dns.rrset.RRset | None = None
     parent_servers: list | None = None
+    # True when the child NS RRset was read from the answer section.
+    # A referral lives in the authority section.
+    ns_from_answer: bool = False
+    # The parent zone's own apex NS names. Overlap with service_ns means
+    # this hosting service also serves the parent zone.
+    parent_zone_ns: list | None = None
 
 
 class _Budget:
@@ -258,6 +264,7 @@ def _walk_from_root(lookup,
         cache=cache,
         root_id=root_id,
         budget=budget,
+        parent_zone_ns=[rdata.target for rdata in ns_rrset],
     )
 
 
@@ -302,6 +309,7 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
             proved_ds_absent=False,
             parent_keys=None,
             parent_servers=None,
+            ns_from_answer=_answer_has_type(ns_response, tld, NS),
         )
     child_servers = [rdata.target.to_text() for rdata in ns_rrset]
     child_dnskey, _child_dnskey_sigs = _cached_dnskey(
@@ -321,6 +329,7 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
         raise ApiError(503, "parent_lookup_unavailable",
                        f"authoritative NS for {tld} was not returned")
     _verify(auth_ns, auth_ns_sigs, tld, child_dnskey, now, f"NS {tld}")
+    parent_names = [rdata.target for rdata in auth_ns]
     return _descend(
         lookup,
         settings,
@@ -328,12 +337,13 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
         now,
         parent_zone=tld,
         parent_keys=child_dnskey,
-        parent_servers=[rdata.target.to_text() for rdata in auth_ns],
+        parent_servers=[name.to_text() for name in parent_names],
         zone_servers=[],
         cache=cache,
         root_id="handshake",
         budget=budget,
         start_below=tld,
+        parent_zone_ns=parent_names,
     )
 
 
@@ -376,7 +386,13 @@ def _descend(
     root_id,
     budget,
     start_below=None,
+    parent_zone_ns=None,
 ) -> Delegation:
+    # Names in the current parent zone's own NS RRset. The root walk passes
+    # the verified root NS. Each step down replaces this with the child
+    # zone's validated apex NS, which is the next parent.
+    current_parent_ns = (list(parent_zone_ns) if parent_zone_ns is not None
+                         else _name_list(parent_servers))
     labels = apex.labels[:-1]
     for depth in range(len(labels), 0, -1):
         child = dns.name.Name(labels[depth - 1:] + (b"", ))
@@ -480,6 +496,8 @@ def _descend(
                 proved_ds_absent=proved_absent,
                 parent_keys=parent_keys,
                 parent_servers=recheck_servers,
+                ns_from_answer=_answer_has_type(ns_response, child, NS),
+                parent_zone_ns=list(current_parent_ns),
             )
         if proved_absent:
             raise InsecureDelegation(
@@ -505,9 +523,10 @@ def _descend(
             raise ApiError(503, "parent_lookup_unavailable",
                            f"authoritative NS for {child} was not returned")
         _verify(auth_ns, auth_ns_sigs, child, child_dnskey, now, f"NS {child}")
+        current_parent_ns = [rdata.target for rdata in auth_ns]
         parent_zone = child
         parent_keys = child_dnskey
-        parent_servers = [rdata.target.to_text() for rdata in auth_ns]
+        parent_servers = [name.to_text() for name in current_parent_ns]
     raise ApiError(403, "parent_chain_invalid", f"walk did not reach {apex}")
 
 
@@ -657,6 +676,43 @@ def _query_once(lookup, settings, qname, rdtype, batch):
             f"{rdtype} lookup for {qname.to_text()} was truncated",
         )
     return response
+
+
+def _answer_has_type(response, qname, rdtype) -> bool:
+    """True when the answer section has ``rdtype`` at ``qname``.
+
+    A co-hosted authoritative server returns the child zone's apex NS here.
+    A parent delegation referral carries that NS in the authority section.
+    """
+
+    if response is None:
+        return False
+    want = int(rdtype)
+    try:
+        qcanon = qname.canonicalize()
+    except Exception:
+        return False
+    for item in getattr(response, "answer", None) or []:
+        try:
+            owner = normalise_name(item.name, allow_root=True)
+            rdata = item.to_rdata()
+        except Exception:
+            continue
+        if owner.canonicalize() == qcanon and int(rdata.rdtype) == want:
+            return True
+    return False
+
+
+def _name_list(servers) -> list:
+    names = []
+    for server in servers or []:
+        if isinstance(server, dns.name.Name):
+            names.append(server)
+            continue
+        text = str(server).strip()
+        if text:
+            names.append(normalise_name(text, allow_root=True))
+    return names
 
 
 def _extract(response: LookupResponse, qname: dns.name.Name, rdtype: str):

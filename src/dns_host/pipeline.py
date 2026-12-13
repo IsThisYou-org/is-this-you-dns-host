@@ -23,6 +23,7 @@ from dns_host.chain import (
 from dns_host.denial import check_nsec3
 from dns_host.errors import ApiError
 from dns_host.logutil import log
+from dns_host.names import normalise_name
 from dns_host.rrtypes import WALLET_TYPE, admission_block_reason, type_name
 from dns_host.zone import ParsedZone
 
@@ -342,6 +343,44 @@ def offline_checks(zone: ParsedZone, settings, held_serial: int | None) -> int:
 
 def parent_checks(zone: ParsedZone, settings, lookup) -> Delegation:
     delegation = authenticate_parent(lookup, settings, zone.apex)
+    # A co-hosted parent answers the child NS from the zone it already
+    # serves, so that RRset is the previous apex NS. The parent's delegation
+    # is not visible in that answer, and requiring it to match blocks the
+    # replacement upload. DS stays on the parent side of the cut and is
+    # checked below either way.
+    if _cohosted_child_answer(delegation, settings):
+        log(
+            "info",
+            "skipping parent NS set check for a co-hosted child answer",
+            apex=zone.apex.to_text(),
+            parent=delegation.parent_zone.to_text(),
+        )
+    else:
+        _require_parent_ns_set(zone, delegation, settings)
+    if delegation.proved_ds_absent or delegation.ds_rrset is None or len(delegation.ds_rrset) == 0:
+        raise _err(403, "parent_ds_missing", "parent has no DS for this apex")
+    return delegation
+
+
+def _cohosted_child_answer(delegation: Delegation, settings) -> bool:
+    """True only when both co-hosting signals are present.
+
+    The parent zone's own NS shares a name with ``service_ns``, and the
+    child NS RRset was read from the answer section.
+    """
+
+    if not delegation.ns_from_answer:
+        return False
+    service = {name.canonicalize() for name in settings.service_ns}
+    parent = set()
+    for name in delegation.parent_zone_ns or []:
+        if not isinstance(name, dns.name.Name):
+            name = normalise_name(str(name), allow_root=True)
+        parent.add(name.canonicalize())
+    return bool(service & parent)
+
+
+def _require_parent_ns_set(zone: ParsedZone, delegation: Delegation, settings) -> None:
     parent_ns = {name.canonicalize() for name in delegation.ns_names}
     apex_ns = {name.canonicalize() for name in zone.apex_ns_names()}
     service = {name.canonicalize() for name in settings.service_ns}
@@ -352,12 +391,7 @@ def parent_checks(zone: ParsedZone, settings, lookup) -> Delegation:
             "parent delegation NS does not include every service nameserver",
         )
     if parent_ns != apex_ns:
-        raise _err(422, "ns_set_mismatch",
-                   "parent delegation NS set does not equal the apex NS set")
-    if delegation.proved_ds_absent or delegation.ds_rrset is None or len(
-            delegation.ds_rrset) == 0:
-        raise _err(403, "parent_ds_missing", "parent has no DS for this apex")
-    return delegation
+        raise _err(422, "ns_set_mismatch", "parent delegation NS set does not equal the apex NS set")
 
 
 def ds_matches(zone: ParsedZone,
