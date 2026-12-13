@@ -212,7 +212,7 @@ Delegation NS are not taken from a recursive lookup. A recursive lookup for the 
 
 If none of the parent pairs answer, admission fails with `parent_lookup_unavailable` (503) and the message says the parent nameservers were unreachable, plus the detail. If a parent answers NOERROR or NXDOMAIN and has no delegation NS, admission fails with `parent_chain_invalid` (403) and the message says the parent served no delegation for that name. A SERVFAIL or other non-answer from a pair that did respond is `parent_lookup_unavailable` as well, and the message names that rcode. It is not described as a missing delegation. Resolver queries and these parent queries share `max_doh_queries_per_walk`. One API call counts once.
 
-The parent NS name set must equal the apex NS set. If the parent is missing a service NS the error is `parent_ns_incomplete` (403). Any other difference is `ns_set_mismatch` (422).
+The parent NS name set must equal the apex NS set. If the parent is missing a service NS the error is `parent_ns_incomplete` (403). Any other difference is `ns_set_mismatch` (422). Those two checks are skipped only when the parent zone's own NS RRset shares a name with `service_ns` and the child NS RRset was read from the answer section. Together those mean this service hosts the parent zone, and the queried nameserver answered from the child zone it already serves, so the records are that zone's apex NS. A child NS RRset in the authority section is compared with the apex. An answer-section child NS is compared with the apex when the parent zone's NS shares no name with `service_ns`. `apex_ns_incomplete`, `parent_ds_missing`, `parent_ds_mismatch`, and signature verification apply to every upload.
 
 When the walk has named the parent, `parent_submit_limit` and `apexes_per_parent_per_day` are applied before the DS comparison and before signature verification. Either refusal is HTTP 429 `rate_limited`.
 
@@ -298,7 +298,7 @@ Dev dependencies are pip-installed on the workstation and in CI. The image does 
 
 * **Secondary in CI.** dnspython performs AXFR in the tests. The container runs NSD as the relay. No Knot or BIND container.
 * **Limits.** 1 MiB body, 100 data records (each `rrdatas` entry except RRSIG, NSEC, and NSEC3; DNSKEY counts), 2000 RRsets, 1000 names, 4096-byte rdata, 30 uploads per IP per minute, 10 submissions of one zone per 10 minutes, 30 submissions per parent zone per minute, 15 parent lookups per IP per minute. Distinct apexes per parent per day stays off unless `apexes_per_parent_per_day` is set.
-* **Extra parent NS names.** The apex NS set and the parent delegation must be equal, and both must include every `service_ns`. An extra name at the parent fails `ns_set_mismatch` unless the apex has it too.
+* **Extra parent NS names.** The apex NS set and the parent delegation must be equal, and both must include every `service_ns`. An extra name at the parent fails `ns_set_mismatch` unless the apex has it too. That comparison is skipped when the parent zone's own NS shares a name with `service_ns` and the child NS was read from the answer section.
 * **DS digests.** SHA-256 and SHA-384 are supported. SHA-256 is tried first for each algorithm, and SHA-384 is used only when SHA-256 does not match. SHA-1 is not accepted.
 * **Remaining RRSIG lifetime.** A signature only has to be valid now (`rrsig_min_remaining_seconds` defaults to 0). Lifetime is at most 30 days.
 * **Negative cache.** 60 seconds, one entry per apex (the latest parent-check failure).
