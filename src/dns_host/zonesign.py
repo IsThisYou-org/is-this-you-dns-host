@@ -20,18 +20,26 @@ from dns_host.rrtypes import rdata_from_text
 
 
 def generate_key(flags: int, algorithm: int = 13):
-    """Algorithm 13 is ECDSA P-256. Algorithm 15 is Ed25519."""
+    """Build a zone key. The default algorithm is 13 (ECDSA P-256).
+
+    Algorithm 13 is ECDSAP256SHA256. Algorithm 14 is ECDSAP384SHA384.
+    Algorithm 15 is Ed25519.
+    """
 
     if int(algorithm) == 13:
         private = ec.generate_private_key(ec.SECP256R1())
         public = private.public_key()
         alg = dns.dnssec.ECDSAP256SHA256
+    elif int(algorithm) == 14:
+        private = ec.generate_private_key(ec.SECP384R1())
+        public = private.public_key()
+        alg = dns.dnssec.ECDSAP384SHA384
     elif int(algorithm) == 15:
         private = ed25519.Ed25519PrivateKey.generate()
         public = private.public_key()
         alg = dns.dnssec.ED25519
     else:
-        raise ValueError("zone-signing algorithm must be 13 or 15")
+        raise ValueError("zone-signing algorithm must be 13, 14, or 15")
     dnskey = dns.dnssec.make_dnskey(public, alg, flags=flags)
     return private, dnskey
 
