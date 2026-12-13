@@ -39,7 +39,7 @@ RUN chmod 755 /usr/local/bin/start_up /usr/local/bin/start_syslog \
         /usr/local/bin/start_dns_udp /usr/local/bin/start_dns_axfr \
         /usr/local/bin/start_nsd /usr/local/bin/start_nginx \
         /usr/local/bin/start_cron /usr/local/bin/start_shutdown \
-        /usr/local/bin/healthcheck
+        /usr/local/bin/healthcheck /usr/local/bin/drop-zone
 
 VOLUME ["/opt/data"]
 EXPOSE 80 53/tcp 53/udp 9100

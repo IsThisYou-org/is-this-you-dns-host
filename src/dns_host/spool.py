@@ -4,7 +4,8 @@ The API creates an empty uniquely named file in the spool directory, writes
 the zone document under ``spool/tmp`` with its own temporary name, then
 ``rename()``s that file over the empty one. Readers therefore see either an
 empty file or a complete one. The body is the stored JSON document, not
-AXFR wire.
+AXFR wire. An operator drop is a separate file in the same directory; the
+controller is still the only writer of the catalog and the zone files.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MAGIC = b"DHZONE1\n"
+DROP_MAGIC = b"DHDROP1\n"
 
 
 @dataclass
@@ -76,6 +78,30 @@ def decode_job(path: Path, data: bytes) -> SpoolJob:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("spool file header is incomplete") from exc
+
+
+def encode_drop(apex: str) -> bytes:
+    """One spool file asking the controller to remove ``apex`` now."""
+
+    body = json.dumps({"apex": apex, "op": "drop"}, separators=(",", ":"), sort_keys=True)
+    return DROP_MAGIC + body.encode("utf-8")
+
+
+def decode_drop(data: bytes) -> str:
+    """Apex from a drop file. Raises ``ValueError`` when the file is not one."""
+
+    if not data.startswith(DROP_MAGIC):
+        raise ValueError("spool file is not a zone drop")
+    try:
+        payload = json.loads(data[len(DROP_MAGIC):].decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("spool file is not a zone drop") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("spool file drop is incomplete")
+    apex = payload.get("apex")
+    if payload.get("op") != "drop" or not isinstance(apex, str) or not apex:
+        raise ValueError("spool file drop is incomplete")
+    return apex
 
 
 def submit(spool_dir: Path, payload: bytes) -> Path:

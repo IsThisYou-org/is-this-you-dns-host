@@ -22,6 +22,7 @@ from dns_host.config import (
     NSD_PORT,
     data_dir,
 )
+from dns_host.logutil import log
 from dns_host.shard import canonical_zone
 from dns_host.zonesync import atomic_write
 
@@ -153,6 +154,36 @@ def write_nsd_config(settings) -> Path:
     atomic_write(path, render_nsd(settings))
     validate_generated(path, ["nsd-checkconf", str(path)])
     return path
+
+
+def nsd_member_zonefile(directory: Path, apex: str) -> Path:
+    """Path NSD writes for a catalog member: ``%1/%2/%s.zone``.
+
+    ``%s`` is the canonical zone name, with no trailing dot. ``%1`` and
+    ``%2`` are its first and second characters. A missing character, and a
+    real ``.``, are the path component ``.`` (the current directory).
+    """
+
+    name = canonical_zone(apex)
+    if (not name or name in {".", ".."} or "/" in name or "\\" in name or name.startswith(".")):
+        raise ValueError(f"unsafe apex {apex}")
+    second = name[1] if len(name) > 1 else "."
+    return Path(directory) / name[0] / second / f"{name}.zone"
+
+
+def remove_nsd_member_zonefile(apex: str, directory: Path | None = None) -> None:
+    """Delete the NSD copy of a member zone. A missing file is fine."""
+
+    zones = data_dir() / "nsd" / "zones" if directory is None else Path(directory)
+    try:
+        path = nsd_member_zonefile(zones, apex)
+    except ValueError as exc:
+        log("warning", "NSD zone file not removed", apex=apex, error=str(exc))
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log("warning", "NSD zone file left in place", path=str(path), error=str(exc))
 
 
 def ensure_control_keys(directory: Path) -> None:
