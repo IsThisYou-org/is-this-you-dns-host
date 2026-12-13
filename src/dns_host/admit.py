@@ -59,7 +59,8 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
         catalog = Catalog(settings)
         catalog.load()
         held_serial = catalog.serial_of(url_apex.to_text())
-        catalog_updated = not catalog.has(url_apex.to_text())
+        already_hosted = catalog.has(url_apex.to_text())
+        catalog_updated = not already_hosted
         zone = parse_upload(body, url_apex)
         # RRset and name caps need a parsed document. Body size and the per-IP
         # limit are enforced by the HTTP layer before parse.
@@ -82,7 +83,7 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
             )
         lookup_started = time.perf_counter()
         try:
-            delegation = parent_checks(zone, settings, lookup)
+            delegation = parent_checks(zone, settings, lookup, already_hosted=already_hosted)
             # The parent name is known here. Stop a flood of submissions
             # under that parent before the DS re-check or signature work.
             parent_name = delegation.parent_zone.to_text()
