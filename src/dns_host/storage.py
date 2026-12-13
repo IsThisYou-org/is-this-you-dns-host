@@ -326,6 +326,16 @@ class Store:
             expires_at=int(row["expires_at"]),
         )
 
+    def negative_delete(self, apex: str) -> None:
+        """Drop a cached parent-check failure for ``apex``.
+
+        A later upload of that name is not answered from this cache.
+        """
+
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM negative_cache WHERE apex = ?",
+                         (apex, ))
+
     def negative_put(self, apex: str, reason: str, http_status: int,
                      message: str, expires_at: int) -> None:
         with self.transaction() as conn:

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Drop hosted zones immediately. The zone controller applies the spool job.
+set -eu
+exec python3 -m dns_host.dropzone "$@"

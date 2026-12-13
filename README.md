@@ -55,7 +55,7 @@ The Docker `HEALTHCHECK` runs `/usr/local/bin/healthcheck` (`--interval=30s`, `-
 | Path | Contents |
 | --- | --- |
 | `/opt/data/etc/config.yaml` | Operator configuration. A missing file is empty configuration. |
-| `/opt/data/spool` | Validated zone documents, one uniquely named job per upload. `tmp/` holds the file before `rename`. Not sharded. |
+| `/opt/data/spool` | Validated zone documents and operator drop jobs, one uniquely named file each. `tmp/` holds the file before `rename`. Not sharded. |
 | `/opt/data/zones` | The zone body, one JSON file under `<hh>/<ll>/`. `catalogue.json` stays in this directory. |
 | `/opt/data/catalog` | Catalog file (zone names and full SOA records) and its mtime, which is the catalog SOA serial. One catalog, not sharded. |
 | `/opt/data/nsd` | Generated `nsd.conf`, TSIG control keys, transfer state. NSD's zone copies are `zones/<c1>/<c2>/<name>.zone`. |
@@ -89,7 +89,7 @@ Files left from the earlier hash layout, `/opt/data/nsd/zones/<hh>/<ll>/*.axfr`,
 
 Directories for the hidden primary are created when a file is written. Writes stay under `/opt/data` (or on the `/run` and `/tmp` tmpfs).
 
-The spool is a queue of uniquely named job files, one per upload, so it stays a single directory. Cron runs every 15 minutes. It deletes empty files older than five minutes at the top of `/opt/data/spool` (`find -maxdepth 1`) and files older than five minutes under `spool/tmp`. NSD's `xfrdir` holds transfer temps named `nsd-xfr-<pid>/xfr.<n>`. Those names are not zone names, so that directory is not sharded.
+The spool is a queue of uniquely named job files, one per upload or operator drop, so it stays a single directory. Cron runs every 15 minutes. It deletes empty files older than five minutes at the top of `/opt/data/spool` (`find -maxdepth 1`) and files older than five minutes under `spool/tmp`. NSD's `xfrdir` holds transfer temps named `nsd-xfr-<pid>/xfr.<n>`. Those names are not zone names, so that directory is not sharded.
 
 ### HTTP
 
@@ -237,7 +237,7 @@ Other rollover methods may work, but they are not supported.
 | Process | How it runs | Role |
 | --- | --- | --- |
 | REST API | gunicorn, `GUNICORN_WORKERS` (default 3) | Admission and DNSSEC validation, unchanged. Caches DNSKEYs already validated to the ICANN or Handshake root. Spools the zone document. |
-| Zone controller | one process | Polls the spool, ignores empty files, directories and hidden names, re-checks the SOA serial, installs the zone, ages out zones expired for more than 90 days. |
+| Zone controller | one process | Polls the spool, ignores empty files, directories and hidden names, re-checks the SOA serial, installs the zone, applies operator drop jobs, and ages out zones expired for more than 90 days. |
 | DNS UDP | one process | Reloads the catalog on mtime change, answers SOA from the catalog, sends NOTIFY for the catalog when its serial changes, and for new or updated member zones. |
 | DNS TCP | pre-fork, `axfr_children` (default 5) | `select` then `accept` on a non-blocking `127.0.0.1` socket. A failed accept is retried. Builds each user-zone AXFR from its JSON file. The catalog AXFR is the pre-built RFC 9432 payload. Each child refreshes the valid-zone list when the catalog file changes. |
 | NSD | one process | Public port 53. Configured with only the catalog zone (`catalog: consumer`). Member zones come from that catalog and are stored with `zonefile: "%1/%2/%s.zone"`. Writes those files every 60 seconds, loads them on restart, then checks SOA. Remote control listens on `127.0.0.1:8952`. |
@@ -250,6 +250,27 @@ NOTIFY is UDP, from the UDP service to the local NSD only (`127.0.0.1` port 53, 
 The catalog is schema version 2 (`version.<catalog> TXT "2"`, member PTRs at `<label>.zones.<catalog>`). It is not signed. The tests speak AXFR with dnspython. NSD on port 53 is what a real secondary talks to.
 
 The 90-day clear-out runs in the zone controller. Removing a zone updates the catalog; the UDP service notifies the catalog only.
+
+### Drop a zone immediately
+
+`grace_days` is how long a zone stays after RRSIG expiry or parent DS/NS drift. To remove a hosted zone before that, run `drop-zone` in the container. It is `/usr/local/bin/drop-zone`. It is not an HTTP route.
+
+```sh
+docker compose exec dns-host drop-zone user.example.
+docker exec dns-host drop-zone user.example.
+```
+
+The command takes one or more apex names. Each name is normalised the same way as an upload: surrounding whitespace is removed, a missing trailing dot is added, labels are lowercased, and non-ASCII labels are converted with IDNA. A trailing dot does not make the name relative. `User.Example` and `user.example.` are the same zone. Repeated names are one drop.
+
+```sh
+docker exec dns-host drop-zone one.example. two.example.
+```
+
+The catalog zone is refused. A name that is not a DNS name is refused. If any name on the command is invalid or is the catalog zone, nothing is dropped. A name that is not hosted is reported and the command exits non-zero; other names on that command are still dropped.
+
+`drop-zone` writes one job per zone into `/opt/data/spool` and waits up to 30 seconds for the zone controller to apply it. The controller is the process that writes the catalog, the zone files, and SQLite, so the drop does not race it and does not write on the read-only root. The zone leaves the catalog, the catalog serial changes, and the UDP service sends NOTIFY for the catalog zone only. NSD transfers that catalog and drops the member. Secondaries learn the removal from NSD. The JSON zone file, the NSD zone file under `/opt/data/nsd/zones`, and the SQLite row are removed. A negative-cache entry for that apex is deleted, so the next upload is not refused from a cached parent-check failure.
+
+The command prints `dropped <apex>` for each zone it removed. It exits non-zero when a name is invalid, is the catalog zone, is not hosted, or the controller does not remove it. A job the controller has not read yet stays in the spool and is applied when the controller next polls.
 
 ## Push a zone you signed yourself
 
@@ -306,7 +327,7 @@ Dev dependencies are pip-installed on the workstation and in CI. The image does 
 * **Glue.** `glue_missing` is returned before a parent query.
 * **Handshake.** Always on. A TLD the ICANN root answers NXDOMAIN for is read with `rd=0` and no server, and that DS and NS are trusted without a root signature.
 * **Parent chain failures.** A parent that answers with no delegation NS is `parent_chain_invalid` (403): the message says the parent served no delegation for that name. Parent nameservers that cannot be reached, and a nameserver that answers with SERVFAIL or another non-answer, are `parent_lookup_unavailable` (503). The message says which of those happened. A resolver SERVFAIL is not reported as a parent answer. A resolver outage does not start the drift clock.
-* **Drop.** Removing a zone notifies the catalog only.
+* **Drop.** Removing a zone notifies the catalog only. `drop-zone` removes a hosted zone immediately and does not wait for `grace_days`.
 * **SOA** on the master is for NSD and for polling. Public clients use NSD.
 
 ## Not in this MVP

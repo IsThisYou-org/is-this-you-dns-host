@@ -98,6 +98,18 @@ Admission uses HTTPS to `resolver_base_url`. The container does not send its own
 
 Otherwise logs go to `/opt/data/log/messages`. syslogd listens on the `/dev/log` socket and does not accept incoming network syslog.
 
+## Drop a zone
+
+`grace_days` is how long a zone stays after RRSIG expiry or parent DS/NS drift. To remove a hosted zone immediately:
+
+```sh
+docker exec dns-host drop-zone user.example.
+```
+
+`drop-zone` is `/usr/local/bin/drop-zone`. It takes one or more apex names. `User.Example` and `user.example.` are the same zone: surrounding space is removed, a missing trailing dot is added, and the name is lowercased. A trailing dot does not make the name relative. The catalog zone is refused. A name that is not a DNS name is refused, and then nothing is dropped. A name that is not hosted is reported and the command exits non-zero.
+
+The command writes a job into `/opt/data/spool` and waits up to 30 seconds for the zone controller to apply it. That is the process that writes the catalog, the zone files, and SQLite, so the drop does not race it. The only write is on the `/opt/data` volume. The zone leaves the catalog, the UDP service sends NOTIFY for the catalog zone, and NSD drops the member. The JSON zone file, the NSD zone file, the SQLite row, and any negative-cache entry for that apex are removed. The command is not on the HTTP API.
+
 ## Further reading
 
 Upload body, parent checks, key rollovers, and the on-disk layout are in the repository README:

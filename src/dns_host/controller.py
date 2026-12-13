@@ -1,10 +1,11 @@
 """Zone-master controller. One process owns the catalog and the zone files.
 
-It polls the spool directory mtime, takes the oldest non-empty file, and
-ignores empty files, directories and hidden names. The SOA serial is checked
-again here: the API's check only fails fast. The spooled document is stored
-as the per-zone JSON file and as SQLite metadata. Zones whose signatures
-have been expired for more than the grace period are removed.
+It polls the spool, takes the oldest non-empty file, and ignores empty
+files, directories and hidden names. The SOA serial is checked again here:
+the API's check only fails fast. The spooled document is stored as the
+per-zone JSON file and as SQLite metadata. A drop job removes that zone
+immediately. Zones whose signatures have been expired for more than the
+grace period are removed.
 """
 
 from __future__ import annotations
@@ -15,10 +16,12 @@ from pathlib import Path
 
 from dns_host.catalogfile import Catalog, Member
 from dns_host.config import data_dir
+from dns_host.errors import ApiError
 from dns_host.logutil import log
-from dns_host.names import allow_domain_error
+from dns_host.names import allow_domain_error, normalise_apex
 from dns_host.notifyplan import plan_notifies, send_plan
-from dns_host.spool import decode_job, pending
+from dns_host.nsdconf import remove_nsd_member_zonefile
+from dns_host.spool import DROP_MAGIC, decode_drop, decode_job, pending
 from dns_host.wireaxfr import catalog_tcp_bytes
 from dns_host.zone import document_to_zone
 
@@ -59,8 +62,11 @@ class Controller:
         self.catalog.load()
         before = self.catalog.snapshot()
         changed = False
+        # Unlink a drop only after catalog.json is saved. A crash before
+        # that leaves the job for the next poll.
+        applied_drops: list[Path] = []
         for path in pending(self.spool_dir):
-            if self._consume(path):
+            if self._consume(path, applied_drops):
                 changed = True
         if self._age_out():
             changed = True
@@ -76,25 +82,68 @@ class Controller:
             self._write_catalog_wire()
         messages = plan_notifies(self.settings, before, self.catalog)
         send_plan(self.notifier, messages)
+        for path in applied_drops:
+            path.unlink(missing_ok=True)
         return [zone for zone, _soa in messages]
 
     def remove(self, apex: str, now: int) -> int | None:
         self.catalog.load()
         had = apex in self.catalog.zones
-        if had:
-            log("error", "removing zone from the catalog", apex=apex)
-        self.catalog.zones.pop(apex, None)
-        sql_serial = self.store.delete_zone(apex, now)
-        if not had and sql_serial is None:
+        if not self._forget_member(apex, now):
             return None
         if had:
             self.catalog.save(now)
             self._write_catalog_wire()
         return self.catalog.serial
 
-    def _consume(self, path: Path) -> bool:
+    def _is_catalog_zone(self, apex: str) -> bool:
+        catalog = self.settings.catalog_zone
+        if catalog is None or not isinstance(apex, str):
+            return False
+        if apex == catalog.to_text():
+            return True
         try:
-            job = decode_job(path, path.read_bytes())
+            return normalise_apex(apex) == catalog
+        except ApiError:
+            return False
+
+    def _forget_member(self, apex: str, now: int) -> bool:
+        """Drop one member from memory, SQLite, zone files, and NSD.
+
+        Does not rewrite ``catalog.json``. Returns True when the zone was
+        hosted. The catalog zone itself is never removed. A negative-cache
+        entry for a hosted apex is deleted so the next upload is not refused
+        from a stale parent-check failure.
+        """
+
+        if self._is_catalog_zone(apex):
+            log("error", "refusing to drop the catalog zone", apex=apex)
+            return False
+        had = apex in self.catalog.zones
+        if had:
+            log("error", "removing zone from the catalog", apex=apex)
+            self.catalog.zones.pop(apex, None)
+        deleted = self.store.delete_zone(apex, now)
+        if not had and deleted is None:
+            return False
+        self.store.negative_delete(apex)
+        remove_nsd_member_zonefile(apex)
+        return True
+
+    def _consume(self, path: Path, applied_drops: list[Path]) -> bool:
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            log("warning",
+                "dropping unreadable spool file",
+                path=str(path),
+                error=str(exc))
+            path.unlink(missing_ok=True)
+            return False
+        if data.startswith(DROP_MAGIC):
+            return self._consume_drop(path, data, applied_drops)
+        try:
+            job = decode_job(path, data)
         except Exception as exc:
             log("warning",
                 "dropping unreadable spool file",
@@ -149,6 +198,32 @@ class Controller:
             serial=job.serial)
         return True
 
+    def _consume_drop(self, path: Path, data: bytes,
+                      applied_drops: list[Path]) -> bool:
+        try:
+            apex = normalise_apex(decode_drop(data)).to_text()
+        except (ValueError, ApiError) as exc:
+            log("warning",
+                "dropping unreadable spool file",
+                path=str(path),
+                error=str(exc))
+            path.unlink(missing_ok=True)
+            return False
+        refused = self._is_catalog_zone(apex)
+        removed = self._forget_member(apex, self.settings.now())
+        if refused or not removed:
+            path.unlink(missing_ok=True)
+            if not refused:
+                log("warning",
+                    "drop ignored",
+                    apex=apex,
+                    reason="zone not hosted")
+            return False
+        applied_drops.append(path)
+        self.store.incr("zones_dropped")
+        log("error", "zone dropped", apex=apex, reason="operator drop")
+        return True
+
     def _remember_sqlite(self, job) -> None:
         import dns.name
 
@@ -178,8 +253,7 @@ class Controller:
         if not removed:
             return False
         for apex in removed:
-            self.catalog.zones.pop(apex, None)
-            self.store.delete_zone(apex, now)
+            self._forget_member(apex, now)
             log("error",
                 "zone aged out",
                 apex=apex,
