@@ -2,7 +2,7 @@
 
 One algorithm validates a parent chain. ICANN and Handshake differ only in the trust input. From the first validated DNSKEY downward, the steps, the query flags, and the errors are the same.
 
-The HTTP status, `error` code, and message text below are the body a client already receives. The walk tells them apart by exception type.
+The HTTP status, `error` code, and message text below are the body a client already receives. The walk tells them apart by exception type. A DNS name in a message is written without a trailing dot. The root is written as `the root`.
 
 ## Query
 

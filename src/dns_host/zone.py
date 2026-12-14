@@ -11,6 +11,7 @@ import dns.rdatatype
 import dns.rrset
 
 from dns_host.errors import ApiError
+from dns_host.explain import name_text
 from dns_host.names import name_in_bailiwick, normalise_apex, normalise_name
 from dns_host.rrtypes import admission_block_reason, parse_type, rdata_from_text
 
@@ -106,7 +107,7 @@ def _add_group(grouped: dict, rrset: dns.rrset.RRset) -> None:
         }
         return
     if int(bucket["ttl"]) != int(rrset.ttl):
-        raise ValueError(f"{rrset.name.to_text()} {type_text} has TTL {int(bucket['ttl'])} "
+        raise ValueError(f"{name_text(rrset.name)} {type_text} has TTL {int(bucket['ttl'])} "
                          f"and TTL {int(rrset.ttl)}")
     bucket["wire"].extend(wires)
 
@@ -132,7 +133,7 @@ def _store_sigs(parsed: ParsedZone, name: dns.name.Name, ttl: int, rdatas: list)
             raise ApiError(
                 422,
                 "duplicate_rrset",
-                f"RRSIG covering {covered_name} at {name.to_text()} has TTL "
+                f"RRSIG covering {covered_name} at {name_text(name)} has TTL "
                 f"{int(existing.ttl)} and TTL {int(ttl)}",
             )
         parsed.sigs[sig_key] = dns.rrset.from_rdata(name, ttl, *list(existing), *group)
@@ -228,7 +229,7 @@ def parse_upload(body: dict, url_apex: dns.name.Name) -> ParsedZone:
         raise ApiError(
             400,
             "bad_request",
-            f"apex {body['apex']!r} does not match the URL apex {url_apex.to_text()}",
+            f"apex {name_text(body['apex'])} does not match the URL apex {name_text(url_apex)}",
         )
     rrsets = body["rrsets"]
     if not isinstance(rrsets, list):
@@ -256,7 +257,7 @@ def parse_upload(body: dict, url_apex: dns.name.Name) -> ParsedZone:
             raise ApiError(
                 422,
                 "name_out_of_bailiwick",
-                f"{owner.to_text()} is not at or below apex {apex.to_text()}",
+                f"{name_text(owner)} is not at or below apex {name_text(apex)}",
             )
         try:
             rdtype = parse_type(str(item["type"]))
@@ -292,7 +293,7 @@ def parse_upload(body: dict, url_apex: dns.name.Name) -> ParsedZone:
                 raise ApiError(
                     422,
                     "duplicate_rrset",
-                    f"duplicate {dns.rdatatype.to_text(rdtype)} RRset at {owner.to_text()}",
+                    f"duplicate {dns.rdatatype.to_text(rdtype)} RRset at {name_text(owner)}",
                 )
             seen.add(key)
         rdatas = []

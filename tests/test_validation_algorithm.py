@@ -225,7 +225,7 @@ def test_nxdomain_at_the_root(env, mode):
     with pytest.raises(TldMissingAtRoot) as raised:
         authenticate_parent(api, env.settings, apex)
     assert raised.value.error == "parent_ds_missing"
-    assert "hnstld. does not exist under ." in raised.value.message
+    assert "hnstld does not exist under the root" in raised.value.message
     assert "answered by" in raised.value.message
 
 

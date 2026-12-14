@@ -571,7 +571,7 @@ paths:
                   summary: Parent has no DS for this apex
                   value:
                     error: parent_ds_missing
-                    message: parent DS for user.example. (answered by ns1.example.) is missing
+                    message: parent DS for user.example (answered by ns1.example) is missing
         "409":
           description: SOA serial is not greater than the catalog serial. `serial_not_increased`.
           content:
@@ -580,7 +580,7 @@ paths:
                 $ref: "#/components/schemas/Conflict"
               example:
                 error: serial_not_increased
-                message: SOA serial 1731000000 at user.example. is not greater than the stored serial 1731000000
+                message: SOA serial 1731000000 at user.example is not greater than the stored serial 1731000000
         "413":
           description: |
             `payload_too_large` when the raw body exceeds `max_body_bytes`
@@ -613,20 +613,20 @@ paths:
                 glue:
                   value:
                     error: glue_missing
-                    message: in-bailiwick NS ns1.user.example. for user.example. has no A or AAAA in the zone
+                    message: in-bailiwick NS ns1.user.example for user.example has no A or AAAA in the zone
                 nsec:
                   summary: An NSEC next name that breaks the chain is refused before any parent lookup
                   value:
                     error: nsec_chain_broken
-                    message: NSEC at user.example. points at user.example., not www.user.example.
+                    message: NSEC at user.example points at user.example, not www.user.example
         "429":
           description: |
             `rate_limited`. The message names the limit and the allowance, for example
             `upload rate limit exceeded (30 per 60 seconds)`,
-            `zone update rate limit exceeded for user.example. (10 per 600 seconds)`,
+            `zone update rate limit exceeded for user.example (10 per 600 seconds)`,
             `parent lookup budget exceeded (15 per 60 seconds)`,
-            `parent zone submission rate limit exceeded for example. (30 per 60 seconds)`,
-            or `distinct apex cap for parent example. has been reached today (1 per day)`.
+            `parent zone submission rate limit exceeded for example (30 per 60 seconds)`,
+            or `distinct apex cap for parent example has been reached today (1 per day)`.
             No `Retry-After` header is set.
           content:
             application/json:
@@ -640,7 +640,7 @@ paths:
                 zone:
                   value:
                     error: rate_limited
-                    message: zone update rate limit exceeded for user.example. (10 per 600 seconds)
+                    message: zone update rate limit exceeded for user.example (10 per 600 seconds)
                 parent_lookup:
                   value:
                     error: rate_limited
@@ -648,11 +648,11 @@ paths:
                 parent_zone:
                   value:
                     error: rate_limited
-                    message: parent zone submission rate limit exceeded for example. (30 per 60 seconds)
+                    message: parent zone submission rate limit exceeded for example (30 per 60 seconds)
                 daily:
                   value:
                     error: rate_limited
-                    message: distinct apex cap for parent example. has been reached today (1 per day)
+                    message: distinct apex cap for parent example has been reached today (1 per day)
         "503":
           description: |
             `parent_lookup_unavailable`. The resolver could not be used, or the
@@ -667,7 +667,7 @@ paths:
                 $ref: "#/components/schemas/Unavailable"
               example:
                 error: parent_lookup_unavailable
-                message: "parent nameservers unreachable for user.example.: no response"
+                message: "parent nameservers unreachable for user.example: no response"
 
   /v1/zones/{apex}:
     post:

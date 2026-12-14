@@ -19,6 +19,7 @@ import dns.exception
 import dns.name
 
 from dns_host.errors import ApiError
+from dns_host.explain import name_text
 
 _LABEL = re.compile(rb"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 
@@ -34,17 +35,17 @@ def normalise_name(text: str, *, what: str = "name", allow_root: bool = False) -
     if not raw:
         raise bad_label(f"{what} is empty")
     if "/" in raw or " " in raw or "\\" in raw:
-        raise bad_label(f"{what} {raw!r} is not a DNS name")
+        raise bad_label(f"{what} {name_text(raw)!r} is not a DNS name")
     if not raw.endswith("."):
         raw = raw + "."
     try:
         parsed = dns.name.from_text(raw)
     except dns.exception.DNSException as exc:
-        raise bad_label(f"{what} {raw!r} is not a valid DNS name") from exc
+        raise bad_label(f"{what} {name_text(raw)!r} is not a valid DNS name") from exc
     try:
         lowered = dns.name.from_text(parsed.to_text().lower())
     except dns.exception.DNSException as exc:
-        raise bad_label(f"{what} {raw!r} is not a valid DNS name") from exc
+        raise bad_label(f"{what} {name_text(raw)!r} is not a valid DNS name") from exc
     if lowered == dns.name.root and not allow_root:
         raise bad_label(f"{what} must not be the root")
     wire = lowered.to_wire()
@@ -127,7 +128,7 @@ def allow_domain_error(name: object) -> ApiError:
     return ApiError(
         403,
         "domain_not_allowed",
-        f"{shown} is not a child of a domain listed in allow-domains",
+        f"{name_text(shown)} is not a child of a domain listed in allow-domains",
     )
 
 

@@ -15,6 +15,8 @@ import dns.rdataclass
 import dns.rdatatype
 import dns.tokenizer
 
+from dns_host.explain import name_text
+
 WALLET_TYPE = 262
 _WALLET_COUNTS = (2, 4)
 # Tests set this to exercise the RFC 3597 path on a build that does have WALLET.
@@ -228,7 +230,7 @@ def admission_block_reason(rdtype, owner=None) -> str | None:
 
     where = ""
     if owner is not None:
-        shown = owner.to_text() if hasattr(owner, "to_text") else str(owner)
+        shown = name_text(owner)
         where = f" at {shown}"
     number = int(rdtype)
     if 65280 <= number <= 65535:

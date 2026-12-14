@@ -191,8 +191,9 @@ def zone_to_upload(zone: dns.zone.Zone) -> dict:
                 continue
             if int(bucket["ttl"]) != int(rdataset.ttl):
                 detail = type_name if covered is None else f"{type_name} {dns.rdatatype.to_text(covered)}"
+                from dns_host.explain import name_text
                 raise ZonePushError(
-                    f"{key[0]} {detail} has TTL {int(bucket['ttl'])} "
+                    f"{name_text(key[0])} {detail} has TTL {int(bucket['ttl'])} "
                     f"and TTL {int(rdataset.ttl)}")
             bucket["rrdatas"].extend(texts)
     if not grouped:

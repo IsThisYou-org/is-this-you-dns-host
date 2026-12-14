@@ -23,6 +23,7 @@ import dns.rrset
 
 from dns_host.doh import LookupError, LookupResponse
 from dns_host.errors import ApiError
+from dns_host.explain import name_text
 from dns_host.names import normalise_name
 
 _DEFINITIVE = {0, 3}
@@ -54,7 +55,7 @@ def fetch_delegation_ns(lookup, settings, child, parent_servers, budget):
     if not names:
         transport_errors.append("no parent nameservers")
     for pair in _pairs(names):
-        label = ",".join(pair)
+        label = ",".join(name_text(item) for item in pair)
         budget.charge()
         try:
             response = _ask(lookup, budget, child_name, "NS", pair, do=0)
@@ -124,8 +125,7 @@ def delegation_lookup_error(child, reached: bool, errors: list) -> ApiError:
     detail = "; ".join(str(item) for item in errors) or "no response"
     if len(detail) > 500:
         detail = detail[:500] + "..."
-    child_text = child.to_text() if isinstance(
-        child, dns.name.Name) else _name_text(child)
+    child_text = name_text(child)
     if reached:
         message = (
             f"parent nameservers for {child_text} did not answer the delegation query: {detail}"

@@ -22,7 +22,7 @@ from dns_host.chain import (
 )
 from dns_host.denial import check_nsec, check_nsec3
 from dns_host.errors import ApiError
-from dns_host.explain import answered_clause, join_names, set_difference
+from dns_host.explain import answered_clause, join_names, name_text, set_difference
 from dns_host.logutil import log
 from dns_host.rrtypes import WALLET_TYPE, admission_block_reason, type_name
 from dns_host.zone import ParsedZone
@@ -67,7 +67,7 @@ def check_limits(zone: ParsedZone, settings) -> None:
 
 
 def check_soa(zone: ParsedZone, settings, held_serial: int | None) -> int:
-    apex = zone.apex.to_text()
+    apex = name_text(zone.apex)
     soa_rrs = [rr for (name, rdtype), rr in zone.rrsets.items() if rdtype == SOA]
     if len(soa_rrs) != 1:
         if not soa_rrs:
@@ -82,7 +82,7 @@ def check_soa(zone: ParsedZone, settings, held_serial: int | None) -> int:
         raise _err(
             422,
             "bad_soa",
-            f"SOA at {soa.name.to_text()} is only permitted at the apex {apex}",
+            f"SOA at {name_text(soa.name)} is only permitted at the apex {apex}",
         )
     if len(soa) != 1:
         raise _err(
@@ -125,7 +125,8 @@ def check_types_and_ttl(zone: ParsedZone, settings) -> None:
         if blocked is not None:
             raise _err(422, "type_not_allowed", blocked)
         if text not in allowed:
-            raise _err(422, "type_not_allowed", f"{text} at {name.to_text()} is not in the type allowlist")
+            raise _err(422, "type_not_allowed",
+                       f"{text} at {name_text(name)} is not in the type allowlist")
         _check_ttl(int(rrset.ttl), name, text, settings)
         for rdata in rrset:
             _check_rdata_length(rdata, name, text, settings)
@@ -134,26 +135,26 @@ def check_types_and_ttl(zone: ParsedZone, settings) -> None:
             raise _err(
                 422,
                 code,
-                f"{text} at {name.to_text()} is only permitted at the apex {zone.apex.to_text()}",
+                f"{text} at {name_text(name)} is only permitted at the apex {name_text(zone.apex)}",
             )
         if int(rdtype) == URI and not _uri_name_allowed(name, zone.apex):
             raise _err(
                 422,
                 "type_not_allowed",
-                f"URI at {name.to_text()} is only permitted at the zone apex "
-                f"{zone.apex.to_text()} or at {_icon_uri_name(zone.apex).to_text()}",
+                f"URI at {name_text(name)} is only permitted at the zone apex "
+                f"{name_text(zone.apex)} or at {name_text(_icon_uri_name(zone.apex))}",
             )
         if int(rdtype) in APEX_ONLY_DATA and name != zone.apex:
             raise _err(
                 422,
                 "type_not_allowed",
-                f"{text} at {name.to_text()} is only permitted at the zone apex {zone.apex.to_text()}",
+                f"{text} at {name_text(name)} is only permitted at the zone apex {name_text(zone.apex)}",
             )
         if rdtype == NS and name != zone.apex:
             raise _err(
                 422,
                 "type_not_allowed",
-                f"NS at {name.to_text()} is only permitted at the apex {zone.apex.to_text()}",
+                f"NS at {name_text(name)} is only permitted at the apex {name_text(zone.apex)}",
             )
     for (name, covered), rrset in zone.sigs.items():
         _check_ttl(int(rrset.ttl), name, f"RRSIG covering {dns.rdatatype.to_text(covered)}", settings)
@@ -169,11 +170,14 @@ def check_types_and_ttl(zone: ParsedZone, settings) -> None:
     dname_owners = [name for name, types in by_name.items() if DNAME in types]
     for name, types in by_name.items():
         if CNAME in types and types - {CNAME}:
-            raise _err(422, "type_not_allowed", f"CNAME at {name} shares its owner name with other data")
+            raise _err(422, "type_not_allowed",
+                       f"CNAME at {name_text(name)} shares its owner name with other data")
         blocker = _occluding_dname(name, dname_owners)
         if blocker is not None:
             shown = min(types, key=type_name)
-            raise _err(422, "type_not_allowed", f"{type_name(shown)} at {name} is occluded by DNAME at {blocker}")
+            raise _err(
+                422, "type_not_allowed",
+                f"{type_name(shown)} at {name_text(name)} is occluded by DNAME at {name_text(blocker)}")
 
 
 def _icon_uri_name(apex: dns.name.Name) -> dns.name.Name:
@@ -201,7 +205,7 @@ def _occluding_dname(name: dns.name.Name, owners: list[dns.name.Name]) -> dns.na
 
 
 def _check_ttl(ttl: int, name, text: str, settings) -> None:
-    shown = name.to_text() if hasattr(name, "to_text") else str(name)
+    shown = name_text(name)
     if ttl < settings.min_ttl:
         raise _err(
             422,
@@ -219,7 +223,7 @@ def _check_ttl(ttl: int, name, text: str, settings) -> None:
 def _check_rdata_length(rdata, name, text, settings) -> None:
     length = len(rdata.to_wire())
     if length > settings.max_rdata_bytes:
-        shown = name.to_text() if hasattr(name, "to_text") else str(name)
+        shown = name_text(name)
         raise _err(
             413,
             "payload_too_large",
@@ -228,7 +232,7 @@ def _check_rdata_length(rdata, name, text, settings) -> None:
 
 
 def check_dnskey(zone: ParsedZone) -> None:
-    apex = zone.apex.to_text()
+    apex = name_text(zone.apex)
     rrset = zone.get(DNSKEY)
     if rrset is None or len(rrset) == 0:
         raise _err(422, "bad_dnskey", f"DNSKEY at {apex} is missing")
@@ -266,7 +270,7 @@ def check_dnskey(zone: ParsedZone) -> None:
         raise _err(
             422,
             "bad_dnskey",
-            f"DNSKEY at {zone.apex.to_text()} KSK and ZSK algorithms differ "
+            f"DNSKEY at {name_text(zone.apex)} KSK and ZSK algorithms differ "
             f"(KSK {_algorithm_list(ksk_algs)}; ZSK {_algorithm_list(zsk_algs)})",
         )
 
@@ -285,7 +289,7 @@ def check_rrsig_meta(zone: ParsedZone, settings) -> None:
             raise _err(
                 422,
                 "rrsig_incomplete",
-                f"{dns.rdatatype.to_text(rdtype)} at {name.to_text()} has no RRSIG",
+                f"{dns.rdatatype.to_text(rdtype)} at {name_text(name)} has no RRSIG",
             )
         for sig in sigset:
             _check_one_sig(sig, name, rdtype, rrset.ttl, keytags, zone.apex, now, settings)
@@ -294,12 +298,12 @@ def check_rrsig_meta(zone: ParsedZone, settings) -> None:
             raise _err(
                 422,
                 "rrsig_incomplete",
-                f"RRSIG at {name.to_text()} covers {dns.rdatatype.to_text(covered)}, which is not in the zone",
+                f"RRSIG at {name_text(name)} covers {dns.rdatatype.to_text(covered)}, which is not in the zone",
             )
 
 
 def _sig_where(name, covered) -> str:
-    return (f"RRSIG at {name.to_text()} covering "
+    return (f"RRSIG at {name_text(name)} covering "
             f"{dns.rdatatype.to_text(covered)}")
 
 
@@ -319,14 +323,14 @@ def _check_one_sig(sig, name, rdtype, ttl, keytags, apex, now, settings) -> None
         raise _err(
             422,
             "rrsig_key_mismatch",
-            f"{where} signer is {sig.signer.to_text()}, not the apex {apex.to_text()}",
+            f"{where} signer is {name_text(sig.signer)}, not the apex {name_text(apex)}",
         )
     expected_labels = len(name) - 1
     if int(sig.labels) != expected_labels:
         raise _err(
             422,
             "rrsig_key_mismatch",
-            f"{where} has label count {int(sig.labels)}; {name.to_text()} has {expected_labels} labels",
+            f"{where} has label count {int(sig.labels)}; {name_text(name)} has {expected_labels} labels",
         )
     if int(sig.original_ttl) != int(ttl):
         raise _err(
@@ -387,7 +391,7 @@ def check_denial(zone: ParsedZone) -> None:
         owners.setdefault(name, set()).add(rdtype)
     param = zone.get(NSEC3PARAM)
     # One scheme. NSEC3PARAM is the NSEC3 scheme even when the chain is absent.
-    apex = zone.apex.to_text()
+    apex = name_text(zone.apex)
     if nsec and (nsec3 or param is not None):
         nsec_where = join_names(nsec)
         other = []
@@ -421,7 +425,7 @@ def check_denial(zone: ParsedZone) -> None:
 
 
 def check_apex_ns(zone: ParsedZone, settings) -> None:
-    apex = zone.apex.to_text()
+    apex = name_text(zone.apex)
     have = {target.canonicalize() for target in zone.apex_ns_names()}
     if not have:
         raise _err(422, "apex_ns_incomplete", f"apex NS for {apex} is missing")
@@ -448,7 +452,7 @@ def check_glue(zone: ParsedZone) -> None:
             raise _err(
                 422,
                 "glue_missing",
-                f"in-bailiwick NS {target.to_text()} for {zone.apex.to_text()} "
+                f"in-bailiwick NS {name_text(target)} for {name_text(zone.apex)} "
                 "has no A or AAAA in the zone",
             )
 
@@ -466,7 +470,7 @@ def offline_checks(zone: ParsedZone, settings, held_serial: int | None) -> int:
         raise _err(
             400,
             "bad_request",
-            f"apex {zone.apex.to_text()} is the catalog zone and cannot be uploaded",
+            f"apex {name_text(zone.apex)} is the catalog zone and cannot be uploaded",
         )
     return serial
 
@@ -498,7 +502,7 @@ def parent_checks(zone: ParsedZone, settings, lookup) -> Delegation:
         raise _err(
             403,
             "parent_ds_missing",
-            f"parent DS for {zone.apex.to_text()}{clause} {detail}",
+            f"parent DS for {name_text(zone.apex)}{clause} {detail}",
         )
     return delegation
 
@@ -508,7 +512,7 @@ def _require_parent_ns_set(zone: ParsedZone, delegation: Delegation, settings) -
     apex_ns = {name.canonicalize() for name in zone.apex_ns_names()}
     service = {name.canonicalize() for name in settings.service_ns}
     clause = answered_clause(delegation.ns_answered_by)
-    apex = zone.apex.to_text()
+    apex = name_text(zone.apex)
     if not service <= parent_ns:
         missing = [name for name in settings.service_ns if name.canonicalize() not in parent_ns]
         raise _err(
@@ -551,7 +555,7 @@ def ds_matches(zone: ParsedZone, delegation: Delegation, settings, lookup=None) 
         raise _err(
             403,
             "parent_ds_mismatch",
-            f"parent DS for {zone.apex.to_text()}{clause} does not match a KSK "
+            f"parent DS for {name_text(zone.apex)}{clause} does not match a KSK "
             f"in the uploaded zone{detail}; "
             f"parent DS: {_ds_tags(ds_records)}; "
             f"zone KSK: {_ksk_tags(zone.ksks())}",
@@ -581,7 +585,7 @@ def verify_signatures(zone: ParsedZone, matched_ksks, now: int) -> None:
     # Each DS algorithm has a matched KSK; one of them must sign DNSKEY.
     need_algs = {int(key.algorithm) for key in matched_ksks}
     signed_algs = set()
-    current = f"DNSKEY at {zone.apex.to_text()}"
+    current = f"DNSKEY at {name_text(zone.apex)}"
     try:
         for sig in dnskey_sigs or []:
             if (int(sig.key_tag), int(sig.algorithm)) in ksk_tags:
@@ -608,12 +612,12 @@ def verify_signatures(zone: ParsedZone, matched_ksks, now: int) -> None:
             raise _err(
                 422,
                 "zone_validation_failed",
-                f"DNSKEY at {zone.apex.to_text()} is not signed by a DS-matched KSK{detail}",
+                f"DNSKEY at {name_text(zone.apex)} is not signed by a DS-matched KSK{detail}",
             )
         for (name, rdtype), rrset in zone.rrsets.items():
             if rdtype == DNSKEY and name == zone.apex:
                 continue
-            current = f"{dns.rdatatype.to_text(rdtype)} at {name.to_text()}"
+            current = f"{dns.rdatatype.to_text(rdtype)} at {name_text(name)}"
             sigset = zone.sigs[(name, rdtype)]
             for sig in sigset:
                 dns.dnssec.validate(

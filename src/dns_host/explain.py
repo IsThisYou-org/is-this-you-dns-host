@@ -1,19 +1,33 @@
 """Phrases shared by admission and parent-walk error messages.
 
 A message names the record or field, the value that failed, and the
-server that answered when a DNS response is involved. A trailing dot is
-how an absolute name is written. It is not a separate fault.
+server that answered when a DNS response is involved. Every DNS name in
+a message goes through ``name_text``.
 """
 
 from __future__ import annotations
 
 import dns.dnssec
+import dns.name
 
 
 def name_text(name) -> str:
-    if hasattr(name, "to_text"):
-        return name.to_text()
-    return str(name)
+    """DNS name as a person reads it in a message.
+
+    The trailing dot is omitted. The root is ``the root``.
+    """
+
+    if isinstance(name, dns.name.Name):
+        if name == dns.name.root:
+            return "the root"
+        text = name.to_text()
+    else:
+        text = str(name).strip()
+        if text == ".":
+            return "the root"
+    if text.endswith("."):
+        return text[:-1]
+    return text
 
 
 def join_names(names) -> str:
@@ -37,7 +51,7 @@ def who_answered(response, servers=None) -> str | None:
     if response is not None:
         responder = getattr(response, "responder", None)
         if responder and str(responder).strip():
-            return str(responder).strip()
+            return name_text(str(responder).strip())
         asked = getattr(response, "asked", None)
         text = join_servers(asked)
         if text:

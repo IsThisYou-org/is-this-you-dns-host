@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from dns_host.catalogfile import Catalog
 from dns_host.errors import ApiError
+from dns_host.explain import name_text
 from dns_host.logutil import log
 from dns_host.names import allow_domain_error
 from dns_host.spool import encode_job, submit
@@ -197,7 +198,7 @@ def _enforce_zone_update_rate(settings, store, apex: str) -> None:
         return
     raise _rate_limited(
         "zone update rate limit exceeded for "
-        f"{apex} ({settings.zone_update_limit} per "
+        f"{name_text(apex)} ({settings.zone_update_limit} per "
         f"{settings.zone_update_window_seconds} seconds)",
         limit="zone_update_limit",
         rate=_rate(settings.zone_update_limit, settings.zone_update_window_seconds),
@@ -221,7 +222,7 @@ def _enforce_parent_submit(settings, store, parent_zone: str) -> None:
         return
     raise _rate_limited(
         "parent zone submission rate limit exceeded for "
-        f"{parent_zone} ({settings.parent_submit_limit} per "
+        f"{name_text(parent_zone)} ({settings.parent_submit_limit} per "
         f"{settings.parent_submit_window_seconds} seconds)",
         limit="parent_submit_limit",
         rate=_rate(settings.parent_submit_limit, settings.parent_submit_window_seconds),
@@ -290,7 +291,7 @@ def _enforce_parent_cap(settings, store, parent_zone: str, apex: str) -> None:
         return
     if store.count_parent_day(parent_zone, day) >= cap:
         raise _rate_limited(
-            f"distinct apex cap for parent {parent_zone} has been reached "
+            f"distinct apex cap for parent {name_text(parent_zone)} has been reached "
             f"today ({cap} per day)",
             limit="apexes_per_parent_per_day",
             rate=f"{cap}/day",

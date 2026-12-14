@@ -419,7 +419,7 @@ def test_icann_ds_nxdomain_starts_the_handshake_walk(env, syslog_lines):
     assert [call["type"] for call in plain] == ["DS", "NS"]
     logged = [line for line in syslog_lines if "handshake fallback" in line]
     assert logged
-    assert "parent NS for hnstld." in logged[0]
+    assert "parent NS for hnstld " in logged[0]
     assert "is missing" in logged[0]
     assert "does not exist" not in logged[0]
 
@@ -471,8 +471,8 @@ def test_handshake_nxdomain_keeps_the_icann_error(env, syslog_lines):
         authenticate_parent(api, env.settings, apex)
     assert raised.value.error == "parent_ds_missing"
     assert raised.value.message == (
-        "hnstld. does not exist under . "
-        "(answered by a.root-servers.net., b.root-servers.net.)")
+        "hnstld does not exist under the root "
+        "(answered by a.root-servers.net, b.root-servers.net)")
     logged = [line for line in syslog_lines if "handshake fallback" in line]
     assert logged
     assert "192.0.2.10" in logged[0]

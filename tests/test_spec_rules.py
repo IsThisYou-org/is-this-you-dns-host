@@ -164,7 +164,8 @@ def test_data_strictly_below_dname_is_rejected(env, prefix):
     assert response.status_code == 422, response.get_json()
     assert response.get_json() == {
         "error": "type_not_allowed",
-        "message": f"TXT at {below} is occluded by DNAME at {owner}",
+        "message":
+        f"TXT at {below.rstrip('.')} is occluded by DNAME at {owner.rstrip('.')}",
     }
     assert env.lab.calls == []
 
@@ -180,7 +181,7 @@ def test_cname_at_dname_owner_uses_the_cname_check(env):
     assert response.status_code == 422, response.get_json()
     assert response.get_json()["error"] == "type_not_allowed"
     assert response.get_json()["message"] == (
-        f"CNAME at {owner} shares its owner name with other data")
+        f"CNAME at {owner.rstrip('.')} shares its owner name with other data")
     assert env.lab.calls == []
 
 
@@ -212,8 +213,9 @@ def test_uri_outside_apex_and_icon_is_rejected(env, prefix):
     assert response.status_code == 422, response.get_json()
     assert response.get_json() == {
         "error": "type_not_allowed",
-        "message": (f"URI at {owner} is only permitted at the zone apex "
-                    f"{apex} or at _icon.{apex}"),
+        "message":
+        (f"URI at {owner.rstrip('.')} is only permitted at the zone apex "
+         f"{apex.rstrip('.')} or at _icon.{apex.rstrip('.')}"),
     }
     assert env.lab.calls == []
 

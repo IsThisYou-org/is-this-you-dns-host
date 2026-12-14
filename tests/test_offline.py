@@ -45,7 +45,7 @@ def test_apex_ns_incomplete_is_offline(env):
     assert response.status_code == 422
     assert response.get_json() == {
         "error": "apex_ns_incomplete",
-        "message": "apex NS for user.example. is missing ns2.svc.test.",
+        "message": "apex NS for user.example is missing ns2.svc.test",
     }
     assert env.lab.calls == []
 
@@ -58,7 +58,7 @@ def test_glue_missing_is_offline(env):
     assert response.status_code == 422, response.get_json()
     assert response.get_json() == {
         "error": "glue_missing",
-        "message": "in-bailiwick NS ns3.user.example. for user.example. has no A or AAAA in the zone",
+        "message": "in-bailiwick NS ns3.user.example for user.example has no A or AAAA in the zone",
     }
     assert env.lab.calls == []
     assert extra
@@ -72,7 +72,7 @@ def test_serial_window_and_replay(env):
         "error":
         "serial_stale",
         "message":
-        f"SOA serial {stale_serial} at user.example. is 7200 seconds behind "
+        f"SOA serial {stale_serial} at user.example is 7200 seconds behind "
         f"the service clock {env.clock.t}, beyond the maximum 3600",
     }
     future_serial = env.clock.t + 3600
@@ -82,7 +82,7 @@ def test_serial_window_and_replay(env):
         "error":
         "serial_in_future",
         "message":
-        f"SOA serial {future_serial} at user.example. is 3600 seconds ahead of "
+        f"SOA serial {future_serial} at user.example is 3600 seconds ahead of "
         f"the service clock {env.clock.t}, above the maximum 300",
     }
     assert env.lab.calls == []
@@ -93,7 +93,8 @@ def test_serial_window_and_replay(env):
     assert replay.status_code == 409
     assert replay.get_json() == {
         "error": "serial_not_increased",
-        "message": f"SOA serial {env.clock.t} at user.example. is not greater than the stored serial {env.clock.t}",
+        "message":
+        f"SOA serial {env.clock.t} at user.example is not greater than the stored serial {env.clock.t}",
     }
     assert len(env.lab.calls) == calls
 
@@ -111,7 +112,7 @@ def test_name_type_ttl_and_dnskey_failures(env):
     assert response.status_code == 422
     assert response.get_json() == {
         "error": "name_out_of_bailiwick",
-        "message": "other.example. is not at or below apex user.example.",
+        "message": "other.example is not at or below apex user.example",
     }
 
     wild = env.lab.zone()
@@ -137,7 +138,7 @@ def test_name_type_ttl_and_dnskey_failures(env):
     assert response.status_code == 422
     assert response.get_json() == {
         "error": "duplicate_rrset",
-        "message": "duplicate TXT RRset at _auth.7e9a2f4c8b1d.user.example.",
+        "message": "duplicate TXT RRset at _auth.7e9a2f4c8b1d.user.example",
     }
 
     ttl = env.lab.zone()
@@ -146,7 +147,7 @@ def test_name_type_ttl_and_dnskey_failures(env):
     assert response.status_code == 422
     assert response.get_json() == {
         "error": "ttl_out_of_range",
-        "message": "TTL 1 at user.example. SOA is below the minimum 30",
+        "message": "TTL 1 at user.example SOA is below the minimum 30",
     }
 
     denied = env.lab.zone()
@@ -161,7 +162,7 @@ def test_name_type_ttl_and_dnskey_failures(env):
     assert response.status_code == 422, response.get_json()
     assert response.get_json() == {
         "error": "type_not_allowed",
-        "message": "NULL at user.example. is obsolete or experimental",
+        "message": "NULL at user.example is obsolete or experimental",
     }
 
     keys = env.lab.zone()
@@ -172,7 +173,7 @@ def test_name_type_ttl_and_dnskey_failures(env):
     assert response.status_code == 422
     assert response.get_json() == {
         "error": "bad_dnskey",
-        "message": "DNSKEY at user.example. has no KSK (flags 257)",
+        "message": "DNSKEY at user.example has no KSK (flags 257)",
     }
     assert env.lab.calls == []
 
@@ -184,7 +185,7 @@ def test_rrsig_and_nsec3_failures_are_offline(env):
     lifetime = (env.clock.t + 40 * 86400) - env.lab.inception
     assert response.get_json() == {
         "error": "rrsig_window",
-        "message": "RRSIG at user.example. covering SOA lifetime "
+        "message": "RRSIG at user.example covering SOA lifetime "
         f"{lifetime} seconds exceeds the maximum {30 * 86400}",
     }
 
@@ -198,9 +199,11 @@ def test_rrsig_and_nsec3_failures_are_offline(env):
     assert response.status_code == 422, response.get_json()
     message = response.get_json()["message"]
     assert response.get_json()["error"] == "nsec3_chain_broken"
-    assert message.startswith("NSEC3 set for user.example. is missing ")
-    assert "user.example." in message
-    assert "_auth.7e9a2f4c8b1d.user.example." in message
+    assert message.startswith("NSEC3 set for user.example is missing ")
+    assert "user.example" in message
+    assert "_auth.7e9a2f4c8b1d.user.example" in message
+    assert not message.endswith(".")
+    assert ". " not in message.split("is missing ", 1)[-1]
 
     param = env.lab.zone()
     for item in param["rrsets"]:
@@ -210,7 +213,7 @@ def test_rrsig_and_nsec3_failures_are_offline(env):
     assert response.status_code == 422, response.get_json()
     assert response.get_json() == {
         "error": "bad_nsec3param",
-        "message": "NSEC3PARAM at user.example. iterations 1 is not 0",
+        "message": "NSEC3PARAM at user.example iterations 1 is not 0",
     }
     assert env.lab.calls == []
 

@@ -17,7 +17,7 @@ import dns.rdatatype
 import dns.dnssec
 
 from dns_host.errors import ApiError
-from dns_host.explain import join_names, set_difference
+from dns_host.explain import join_names, name_text, set_difference
 from dns_host.rrtypes import type_name
 
 NSEC3 = dns.rdatatype.NSEC3
@@ -127,7 +127,7 @@ def _type_difference(actual: set[int], expected: set[int]) -> str:
 
 
 def check_nsec3(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]], nsec3_rrsets, param) -> None:
-    apex_text = apex.to_text()
+    apex_text = name_text(apex)
     if param is None:
         raise _fail("bad_nsec3param", f"NSEC3PARAM at {apex_text} is missing")
     if len(param) != 1:
@@ -142,7 +142,7 @@ def check_nsec3(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]]
     covered = zone_names_and_ents(set(owners_types), apex)
     by_hash: dict[str, object] = {}
     for rrset in nsec3_rrsets:
-        shown = rrset.name.to_text()
+        shown = name_text(rrset.name)
         if rrset.name.parent() != apex or len(rrset.name) != len(apex) + 1:
             raise _fail("nsec3_chain_broken", f"NSEC3 {shown} is not a single label under {apex_text}")
         if len(rrset) != 1:
@@ -166,7 +166,7 @@ def check_nsec3(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]]
             other = expected_hashes[label]
             raise _fail(
                 "nsec3_chain_broken",
-                f"NSEC3 hash {label} collides for {other.to_text()} and {name.to_text()}",
+                f"NSEC3 hash {label} collides for {name_text(other)} and {name_text(name)}",
             )
         expected_hashes[label] = name
     if set(expected_hashes) != set(by_hash):
@@ -186,13 +186,13 @@ def check_nsec3(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]]
         if actual != expected:
             raise _fail(
                 "nsec3_chain_broken",
-                f"NSEC3 type bitmap for {name.to_text()} {_type_difference(actual, expected)}",
+                f"NSEC3 type bitmap for {name_text(name)} {_type_difference(actual, expected)}",
             )
         nxt = record._next_text().rstrip("=").upper()
         if nxt not in by_hash:
             raise _fail(
                 "nsec3_chain_broken",
-                f"NSEC3 at {name.to_text()} next hash {nxt} is not in the chain",
+                f"NSEC3 at {name_text(name)} next hash {nxt} is not in the chain",
             )
     if not by_hash:
         raise _fail("nsec3_chain_broken", f"NSEC3 chain for {apex_text} is empty")
@@ -211,7 +211,7 @@ def check_nsec3(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]]
 
 
 def check_nsec(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]], nsec_by_name) -> None:
-    apex_text = apex.to_text()
+    apex_text = name_text(apex)
     covered = nsec_covered_names(set(owners_types), apex)
     if set(nsec_by_name) != covered:
         missing = covered - set(nsec_by_name)
@@ -225,7 +225,7 @@ def check_nsec(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]],
         raise _fail("nsec_chain_broken", f"NSEC chain for {apex_text} is empty")
     for index, name in enumerate(names):
         record = nsec_by_name[name]
-        shown = name.to_text()
+        shown = name_text(name)
         if len(record) != 1:
             raise _fail(
                 "nsec_chain_broken",
@@ -234,7 +234,7 @@ def check_nsec(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]],
         nsec = list(record)[0]
         nxt = names[(index + 1) % len(names)]
         if nsec.next.canonicalize() != nxt.canonicalize():
-            actual = nsec.next.to_text()
+            actual = name_text(nsec.next)
             if nxt.canonicalize() == apex.canonicalize():
                 raise _fail(
                     "nsec_chain_broken",
@@ -242,7 +242,7 @@ def check_nsec(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]],
                 )
             raise _fail(
                 "nsec_chain_broken",
-                f"NSEC at {shown} points at {actual}, not {nxt.to_text()}",
+                f"NSEC at {shown} points at {actual}, not {name_text(nxt)}",
             )
         present = owners_types.get(name, set())
         actual_types = bitmap_types(nsec.windows)
@@ -257,5 +257,5 @@ def check_nsec(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]],
     if names[0].canonicalize() != apex.canonicalize():
         raise _fail(
             "nsec_chain_broken",
-            f"NSEC chain for {apex_text} starts at {names[0].to_text()}, not the apex",
+            f"NSEC chain for {apex_text} starts at {name_text(names[0])}, not the apex",
         )

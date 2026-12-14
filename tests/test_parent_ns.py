@@ -113,9 +113,10 @@ def test_unreachable_pairs_name_the_servers():
     err = caught.value
     assert err.status == 503
     assert err.error == "parent_lookup_unavailable"
-    assert "parent nameservers unreachable for james.isthisyou.me." in err.message
-    assert PARENT_NS in err.message
-    assert SECOND_NS in err.message
+    assert "parent nameservers unreachable for james.isthisyou.me" in err.message
+    assert PARENT_NS.rstrip(".") in err.message
+    assert SECOND_NS.rstrip(".") in err.message
+    assert PARENT_NS not in err.message
     assert "timed out" in err.message
     assert "served no delegation" not in err.message
 

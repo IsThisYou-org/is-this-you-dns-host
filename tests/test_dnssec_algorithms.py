@@ -82,7 +82,7 @@ def test_p256_ksk_and_p384_zsk_are_rejected(env):
     assert payload["error"] == "bad_dnskey"
     message = payload["message"]
     assert message == (
-        "DNSKEY at user.example. KSK and ZSK algorithms differ "
+        "DNSKEY at user.example KSK and ZSK algorithms differ "
         "(KSK 13; ZSK 14)")
     assert env.lab.calls == []
 
