@@ -193,7 +193,7 @@ class Store:
                 raise ApiError(
                     409,
                     "serial_not_increased",
-                    f"SOA serial {serial} is not greater than the stored serial {current['serial']}",
+                    f"SOA serial {serial} at {apex} is not greater than the stored serial {current['serial']}",
                 )
             is_new = current is None
             if is_new:

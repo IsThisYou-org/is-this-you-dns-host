@@ -88,7 +88,8 @@ def test_two_signatures_over_one_rrset_as_one_item_and_as_two(env):
     except ApiError as exc:
         assert exc.status == 422
         assert exc.error == "duplicate_rrset"
-        assert "more than one TTL" in exc.message
+        assert exc.message == (
+            "RRSIG covering SOA at user.example. has TTL 300 and TTL 3600")
     else:
         raise AssertionError("mixed RRSIG TTLs were accepted")
 

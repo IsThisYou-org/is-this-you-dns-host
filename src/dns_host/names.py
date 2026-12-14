@@ -29,30 +29,33 @@ def bad_label(message: str) -> ApiError:
 
 def normalise_name(text: str, *, what: str = "name", allow_root: bool = False) -> dns.name.Name:
     if not isinstance(text, str):
-        raise ApiError(400, "bad_request", f"{what} must be a string")
+        raise ApiError(400, "bad_request", f"{what} must be a string, not {type(text).__name__}")
     raw = text.strip()
-    if not raw or "/" in raw or " " in raw or "\\" in raw:
-        raise bad_label(f"{what} is not a DNS name")
+    if not raw:
+        raise bad_label(f"{what} is empty")
+    if "/" in raw or " " in raw or "\\" in raw:
+        raise bad_label(f"{what} {raw!r} is not a DNS name")
     if not raw.endswith("."):
         raw = raw + "."
     try:
         parsed = dns.name.from_text(raw)
     except dns.exception.DNSException as exc:
-        raise bad_label(f"{what} is not a valid DNS name") from exc
+        raise bad_label(f"{what} {raw!r} is not a valid DNS name") from exc
     try:
         lowered = dns.name.from_text(parsed.to_text().lower())
     except dns.exception.DNSException as exc:
-        raise bad_label(f"{what} is not a valid DNS name") from exc
+        raise bad_label(f"{what} {raw!r} is not a valid DNS name") from exc
     if lowered == dns.name.root and not allow_root:
         raise bad_label(f"{what} must not be the root")
     wire = lowered.to_wire()
     if len(wire) > 255:
-        raise bad_label(f"{what} is longer than 255 octets")
+        raise bad_label(f"{what} is {len(wire)} octets, above the maximum 255")
     for label in lowered.labels[:-1]:
         if label == b"*":
-            raise bad_label(f"{what} must not contain a wildcard label")
+            raise bad_label(f"{what} contains a wildcard label")
         if not _LABEL.fullmatch(label):
-            raise bad_label(f"{what} has an illegal label")
+            shown = label.decode("ascii", "backslashreplace")
+            raise bad_label(f"{what} has illegal label {shown}")
     return lowered
 
 

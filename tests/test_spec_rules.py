@@ -212,8 +212,8 @@ def test_uri_outside_apex_and_icon_is_rejected(env, prefix):
     assert response.status_code == 422, response.get_json()
     assert response.get_json() == {
         "error": "type_not_allowed",
-        "message":
-        f"URI is only permitted at the zone apex or at _icon.{apex}",
+        "message": (f"URI at {owner} is only permitted at the zone apex "
+                    f"{apex} or at _icon.{apex}"),
     }
     assert env.lab.calls == []
 

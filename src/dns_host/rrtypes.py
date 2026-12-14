@@ -223,17 +223,21 @@ OBSOLETE_OR_EXPERIMENTAL = frozenset(
 DEFAULT_TYPES = ",".join(sorted(STANDARD_ZONE_TYPES))
 
 
-def admission_block_reason(rdtype) -> str | None:
+def admission_block_reason(rdtype, owner=None) -> str | None:
     """Why this type must be rejected before signature checks, or None."""
 
+    where = ""
+    if owner is not None:
+        shown = owner.to_text() if hasattr(owner, "to_text") else str(owner)
+        where = f" at {shown}"
     number = int(rdtype)
     if 65280 <= number <= 65535:
-        return f"type {number} is private-use or reserved"
+        return f"type {number}{where} is private-use or reserved"
     name = type_name(rdtype)
     if name in OBSOLETE_OR_EXPERIMENTAL:
-        return f"{name} is obsolete or experimental"
+        return f"{name}{where} is obsolete or experimental"
     if name not in STANDARD_ZONE_TYPES:
-        return f"{name} is not a current standard RR type"
+        return f"{name}{where} is not a current standard RR type"
     return None
 
 

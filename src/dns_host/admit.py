@@ -33,20 +33,14 @@ _PARENT_CACHE_ERRORS = {
 }
 
 
-def admit(body: dict, url_apex, settings, store, lookup, _notifier,
-          client_ip: str) -> tuple[dict, int]:
+def admit(body: dict, url_apex, settings, store, lookup, _notifier, client_ip: str) -> tuple[dict, int]:
     # Same gate as the HTTP handler, before the catalog, the database, or
     # any parent lookup. The handler returns earlier so a refused URL does
     # not reach this function.
     if not settings.domain_allowed(url_apex):
         error = allow_domain_error(url_apex)
-        shown = url_apex.to_text() if hasattr(url_apex,
-                                               "to_text") else str(url_apex)
-        log("info",
-            "zone rejected",
-            apex=shown,
-            error=error.error,
-            message=error.message)
+        shown = url_apex.to_text() if hasattr(url_apex, "to_text") else str(url_apex)
+        log("info", "zone rejected", apex=shown, error=error.error, message=error.message)
         raise error
     try:
         # Record count, then how often this apex may be submitted. Both run
@@ -76,10 +70,11 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
                 settings.now(),
         ):
             raise _rate_limited(
-                "parent lookup budget exceeded",
+                "parent lookup budget exceeded "
+                f"({settings.parent_query_budget} per "
+                f"{settings.parent_query_window_seconds} seconds)",
                 limit="parent_query_budget",
-                rate=_rate(settings.parent_query_budget,
-                           settings.parent_query_window_seconds),
+                rate=_rate(settings.parent_query_budget, settings.parent_query_window_seconds),
             )
         lookup_started = time.perf_counter()
         try:
@@ -88,20 +83,17 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
             # under that parent before the DS re-check or signature work.
             parent_name = delegation.parent_zone.to_text()
             _enforce_parent_submit(settings, store, parent_name)
-            _enforce_parent_cap(settings, store, parent_name,
-                                url_apex.to_text())
+            _enforce_parent_cap(settings, store, parent_name, url_apex.to_text())
             matched = ds_matches(zone, delegation, settings, lookup)
         except ApiError as exc:
             _remember_parent_failure(store, settings, url_apex.to_text(), exc)
             raise
         finally:
-            store.incr("parent_lookup_ms_sum",
-                       int((time.perf_counter() - lookup_started) * 1000))
+            store.incr("parent_lookup_ms_sum", int((time.perf_counter() - lookup_started) * 1000))
             store.incr("parent_lookup_ms_count")
         crypto_started = time.perf_counter()
         verify_signatures(zone, matched, settings.now())
-        store.incr("validate_ms_sum",
-                   int((time.perf_counter() - crypto_started) * 1000))
+        store.incr("validate_ms_sum", int((time.perf_counter() - crypto_started) * 1000))
         store.incr("validate_ms_count")
         expiries = zone.rrsig_expiries()
         soa = zone.soa_rdata()
@@ -121,8 +113,7 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
         store.remember_parent_day(
             delegation.parent_zone.to_text(),
             url_apex.to_text(),
-            datetime.fromtimestamp(settings.now(),
-                                   timezone.utc).strftime("%Y-%m-%d"),
+            datetime.fromtimestamp(settings.now(), timezone.utc).strftime("%Y-%m-%d"),
         )
         store.incr("upload_ok")
         log(
@@ -182,8 +173,8 @@ def _reject_oversized_zone(body, settings) -> None:
     raise ApiError(
         413,
         "zone_too_big",
-        f"zone is too big: {count} records exceeds "
-        f"max_records={settings.max_records}",
+        f"zone is too big: {count} data records exceeds "
+        f"max_records {settings.max_records}",
         limit="max_records",
         records=count,
     )
@@ -205,10 +196,11 @@ def _enforce_zone_update_rate(settings, store, apex: str) -> None:
     ):
         return
     raise _rate_limited(
-        "zone update rate limit exceeded",
+        "zone update rate limit exceeded for "
+        f"{apex} ({settings.zone_update_limit} per "
+        f"{settings.zone_update_window_seconds} seconds)",
         limit="zone_update_limit",
-        rate=_rate(settings.zone_update_limit,
-                   settings.zone_update_window_seconds),
+        rate=_rate(settings.zone_update_limit, settings.zone_update_window_seconds),
     )
 
 
@@ -228,10 +220,11 @@ def _enforce_parent_submit(settings, store, parent_zone: str) -> None:
     ):
         return
     raise _rate_limited(
-        "parent zone submission rate limit exceeded",
+        "parent zone submission rate limit exceeded for "
+        f"{parent_zone} ({settings.parent_submit_limit} per "
+        f"{settings.parent_submit_window_seconds} seconds)",
         limit="parent_submit_limit",
-        rate=_rate(settings.parent_submit_limit,
-                   settings.parent_submit_window_seconds),
+        rate=_rate(settings.parent_submit_limit, settings.parent_submit_window_seconds),
         parent=parent_zone,
     )
 
@@ -257,15 +250,15 @@ def _enforce_parent_budget(settings, store, client_ip: str) -> None:
             settings.now(),
     ):
         raise _rate_limited(
-            "parent lookup budget exceeded",
+            "parent lookup budget exceeded "
+            f"({settings.parent_query_budget} per "
+            f"{settings.parent_query_window_seconds} seconds)",
             limit="parent_query_budget",
-            rate=_rate(settings.parent_query_budget,
-                       settings.parent_query_window_seconds),
+            rate=_rate(settings.parent_query_budget, settings.parent_query_window_seconds),
         )
 
 
-def _bucket_exhausted(store, bucket: str, limit: int, window: int,
-                      now: int) -> bool:
+def _bucket_exhausted(store, bucket: str, limit: int, window: int, now: int) -> bool:
     with store._read() as conn:
         row = conn.execute(
             "SELECT window_start, count FROM rate_limit WHERE bucket = ?",
@@ -276,8 +269,7 @@ def _bucket_exhausted(store, bucket: str, limit: int, window: int,
     return int(row["count"]) >= limit
 
 
-def _remember_parent_failure(store, settings, apex: str,
-                             exc: ApiError) -> None:
+def _remember_parent_failure(store, settings, apex: str, exc: ApiError) -> None:
     if exc.error not in _PARENT_CACHE_ERRORS:
         return
     store.negative_put(
@@ -293,13 +285,13 @@ def _enforce_parent_cap(settings, store, parent_zone: str, apex: str) -> None:
     cap = settings.apexes_per_parent_per_day
     if cap <= 0:
         return
-    day = datetime.fromtimestamp(settings.now(),
-                                 timezone.utc).strftime("%Y-%m-%d")
+    day = datetime.fromtimestamp(settings.now(), timezone.utc).strftime("%Y-%m-%d")
     if store.parent_day_has(parent_zone, apex, day):
         return
     if store.count_parent_day(parent_zone, day) >= cap:
         raise _rate_limited(
-            "distinct apex cap for this parent has been reached today",
+            f"distinct apex cap for parent {parent_zone} has been reached "
+            f"today ({cap} per day)",
             limit="apexes_per_parent_per_day",
             rate=f"{cap}/day",
             parent=parent_zone,

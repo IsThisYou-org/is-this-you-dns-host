@@ -81,7 +81,7 @@ http {{
 
         location @too_large {{
             default_type application/json;
-            return 413 '{{"error":"payload_too_large","message":"request body exceeds configured limit"}}';
+            return 413 '{{"error":"payload_too_large","message":"request body exceeds max_body_bytes {int(max_body_bytes)}"}}';
         }}
 
         location = /health {{
@@ -120,7 +120,7 @@ http {{
 
         location /int/ {{
             default_type application/json;
-            return 404 '{{"error":"not_found","message":"not found"}}';
+            return 404 '{{"error":"not_found","message":"path $uri was not found"}}';
         }}
     }}
 

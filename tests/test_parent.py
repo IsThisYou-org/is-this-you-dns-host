@@ -19,7 +19,12 @@ def test_parent_ds_missing_is_cached(env):
     env.lab.publish(ds="missing")
     first = post(env, env.lab.zone())
     assert first.status_code == 403, first.get_json()
-    assert first.get_json()["error"] == "parent_ds_missing"
+    assert first.get_json() == {
+        "error": "parent_ds_missing",
+        "message":
+        "parent DS for user.example. (answered by ns1.example., ns2.example.) "
+        "is proved absent",
+    }
     calls = len(env.lab.calls)
     assert calls > 0
     second = post(env, env.lab.zone(serial=env.clock.t + 1))
@@ -40,14 +45,24 @@ def test_parent_ns_incomplete(env):
     env.lab.publish(ns="incomplete")
     response = post(env, env.lab.zone())
     assert response.status_code == 403, response.get_json()
-    assert response.get_json()["error"] == "parent_ns_incomplete"
+    assert response.get_json() == {
+        "error": "parent_ns_incomplete",
+        "message":
+        "parent NS for user.example. (answered by ns1.example., ns2.example.) "
+        "is missing ns2.svc.test.",
+    }
 
 
 def test_ns_set_mismatch(env):
     env.lab.publish(ns="extra")
     response = post(env, env.lab.zone())
     assert response.status_code == 422, response.get_json()
-    assert response.get_json()["error"] == "ns_set_mismatch"
+    assert response.get_json() == {
+        "error": "ns_set_mismatch",
+        "message":
+        "parent NS for user.example. (answered by ns1.example., ns2.example.) "
+        "has extra ns.other.example.",
+    }
 
 
 def test_delegation_ns_is_asked_at_the_parent(env):
@@ -81,7 +96,9 @@ def test_parent_nodata_says_served_no_delegation(env):
     assert response.status_code == 403, response.get_json()
     body = response.get_json()
     assert body["error"] == "parent_chain_invalid"
-    assert body["message"] == "parent served no delegation for user.example."
+    assert body["message"] == (
+        "parent NS for user.example. "
+        "(answered by ns1.example., ns2.example.) is missing")
     assert "parent returned no delegation" not in body["message"]
 
 
@@ -93,8 +110,9 @@ def test_missing_parent_response_is_unreachable(env):
     assert response.status_code == 503, response.get_json()
     body = response.get_json()
     assert body["error"] == "parent_lookup_unavailable"
-    assert "did not answer the delegation query" in body["message"]
-    assert "status 2" in body["message"]
+    assert body["message"] == (
+        "parent nameservers for user.example. did not answer the delegation "
+        "query: ns1.example., ns2.example.: status 2 (SERVFAIL)")
     assert "served no delegation" not in body["message"]
     assert "parent returned no delegation" not in body["message"]
 
@@ -107,8 +125,9 @@ def test_parent_status_servfail_is_not_a_missing_delegation(env):
     assert response.status_code == 503, response.get_json()
     body = response.get_json()
     assert body["error"] == "parent_lookup_unavailable"
-    assert "did not answer the delegation query" in body["message"]
-    assert "status 2" in body["message"]
+    assert body["message"] == (
+        "parent nameservers for user.example. did not answer the delegation "
+        "query: ns1.example., ns2.example.: status 2 (SERVFAIL)")
     assert "served no delegation" not in body["message"]
     assert "parent returned no delegation" not in body["message"]
 
@@ -317,7 +336,9 @@ def test_lookup_error_text_is_logged_and_returned(env, syslog_lines):
     err = raised.value
     assert err.status == 503
     assert err.error == "parent_lookup_unavailable"
-    assert err.message == "DNSKEY lookup for . failed: resolver request failed: attempt 1"
+    assert err.message == (
+        "DNSKEY lookup for . (asked a.root-servers.net., b.root-servers.net.) "
+        "failed: resolver request failed: attempt 1")
     logged = [json.loads(line) for line in syslog_lines]
     warnings = [
         item for item in logged if item.get("msg") == "parent lookup failed"

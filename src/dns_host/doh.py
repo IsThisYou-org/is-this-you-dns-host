@@ -68,6 +68,8 @@ class LookupResponse:
     aa: bool = False
     responder: str | None = None
     tc: bool = False
+    # Nameservers this response was read from. Set by the parent walk.
+    asked: list[str] | None = None
 
 
 class Lookup:
