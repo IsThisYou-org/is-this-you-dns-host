@@ -26,6 +26,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--serial", type=int, default=None, help="SOA serial (default: current unix time)")
     parser.add_argument("--ttl", type=int, default=300)
     parser.add_argument(
+        "--nsec",
+        action="store_true",
+        help="Sign the sample with NSEC. Without this flag the sample uses NSEC3 (RFC 9276).",
+    )
+    parser.add_argument(
         "--out",
         default="-",
         help="Where to write the JSON (default stdout)",
@@ -50,6 +55,7 @@ def main(argv: list[str] | None = None) -> None:
         inception=now - 60,
         expiration=now + 7 * 86400,
         ttl=args.ttl,
+        nsec3=not args.nsec,
         extras=[
             (f"_auth.7e9a2f4c8b1d.{apex}", "TXT", ['"v=dnsauth1 alg=ES256 k=example"']),
             (apex, "URI", ['10 1 "https://example.org/j"']),

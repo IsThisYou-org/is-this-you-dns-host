@@ -20,7 +20,7 @@ from dns_host.chain import (
     direct_parent_ds,
     match_ds_by_algorithm,
 )
-from dns_host.denial import check_nsec3
+from dns_host.denial import check_nsec, check_nsec3
 from dns_host.errors import ApiError
 from dns_host.logutil import log
 from dns_host.rrtypes import WALLET_TYPE, admission_block_reason, type_name
@@ -302,14 +302,16 @@ def check_denial(zone: ParsedZone) -> None:
             nsec[name] = rrset
             continue
         owners.setdefault(name, set()).add(rdtype)
-    if nsec:
-        raise _err(422, "type_not_allowed",
-                   "plain NSEC zones are rejected; NSEC3 is required")
     param = zone.get(NSEC3PARAM)
+    # One scheme. NSEC3PARAM is the NSEC3 scheme even when the chain is absent.
+    if nsec and (nsec3 or param is not None):
+        raise _err(422, "mixed_denial", "zone contains both NSEC and NSEC3")
+    if nsec:
+        check_nsec(zone.apex, owners, nsec)
+        return
     if param is not None or nsec3:
         if nsec3 and param is None:
-            raise _err(422, "bad_nsec3param",
-                       "NSEC3 records require NSEC3PARAM")
+            raise _err(422, "bad_nsec3param", "NSEC3 records require NSEC3PARAM")
         check_nsec3(zone.apex, owners, nsec3, param)
         return
     raise _err(422, "bad_nsec3param", "zone has no NSEC3PARAM")
