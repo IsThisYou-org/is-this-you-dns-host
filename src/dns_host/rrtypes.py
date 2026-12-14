@@ -130,9 +130,9 @@ def rdata_from_text(rdtype, text: str, origin=None):
     return dns.rdata.GenericRdata(dns.rdataclass.IN, rdtype, _encode_strings(strings))
 
 
-# Current standard zone RR types (IANA), plus WALLET (262). Plain NSEC is a
-# standard type but is rejected by policy: user zones are NSEC3-only.
-# Meta-types (OPT, TSIG, ANY, IXFR, AXFR, ...) are absent on purpose.
+# Current standard zone RR types (IANA), plus WALLET (262). A zone uses
+# either NSEC or NSEC3. Meta-types (OPT, TSIG, ANY, IXFR, AXFR, ...) are
+# absent on purpose.
 STANDARD_ZONE_TYPES = frozenset(
     {
         "A",
@@ -165,6 +165,7 @@ STANDARD_ZONE_TYPES = frozenset(
         "NAPTR",
         "NID",
         "NS",
+        "NSEC",
         "NSEC3",
         "NSEC3PARAM",
         "NXNAME",
@@ -229,8 +230,6 @@ def admission_block_reason(rdtype) -> str | None:
     if 65280 <= number <= 65535:
         return f"type {number} is private-use or reserved"
     name = type_name(rdtype)
-    if name == "NSEC":
-        return "plain NSEC zones are rejected; NSEC3 is required"
     if name in OBSOLETE_OR_EXPERIMENTAL:
         return f"{name} is obsolete or experimental"
     if name not in STANDARD_ZONE_TYPES:

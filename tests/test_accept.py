@@ -26,11 +26,10 @@ def test_valid_zone_is_admitted_and_catalog_is_notified_first(env):
     assert len(env.lab.calls) > before
 
 
-def test_nsec_zone_is_rejected(env):
+def test_nsec_zone_is_admitted(env):
     response = post(env, env.lab.zone(nsec3=False, serial=env.clock.t + 3))
-    assert response.status_code == 422, response.get_json()
-    assert response.get_json()["error"] == "type_not_allowed"
-    assert env.lab.calls == []
+    assert response.status_code == 201, response.get_json()
+    assert env.lab.calls
 
 
 def test_health_and_metrics(env, monkeypatch):

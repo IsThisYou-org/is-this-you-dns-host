@@ -15,7 +15,14 @@ import dns.rdatatype
 import dns.rrset
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 
-from dns_host.denial import expected_types, hash_label, zone_names_and_ents
+from dns_host.denial import (
+    canonical_order,
+    expected_nsec_types,
+    expected_types,
+    hash_label,
+    nsec_covered_names,
+    zone_names_and_ents,
+)
 from dns_host.rrtypes import rdata_from_text
 
 
@@ -112,9 +119,9 @@ def signed_zone_document(
     owners: dict[dns.name.Name, set[int]] = {}
     for rrset in records:
         owners.setdefault(rrset.name, set()).add(int(rrset.rdtype))
-    covered = zone_names_and_ents(set(owners), origin)
 
     if nsec3:
+        covered = zone_names_and_ents(set(owners), origin)
         hashed = []
         for name in covered:
             label = hash_label(name, b"", 0, 1).lower()
@@ -129,12 +136,10 @@ def signed_zone_document(
             owner = dns.name.from_text(label, origin)
             records.append(_rr(owner, "NSEC3", ttl, text, origin=origin))
     else:
-        names = sorted(
-            covered,
-            key=lambda name: tuple(reversed(name.canonicalize().labels)))
+        names = canonical_order(nsec_covered_names(set(owners), origin))
         for index, name in enumerate(names):
             nxt = names[(index + 1) % len(names)]
-            types = expected_types(owners.get(name, set()))
+            types = expected_nsec_types(owners.get(name, set()))
             type_text = " ".join(
                 dns.rdatatype.to_text(item) for item in sorted(types))
             text = nxt.to_text() + (f" {type_text}" if type_text else "")

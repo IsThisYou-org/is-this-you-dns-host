@@ -451,15 +451,17 @@ paths:
         | 413 | `zone_too_big` | Data-record count is above `max_records`. |
         | 422 | `bad_label` | Name fails the label rules. |
         | 422 | `name_out_of_bailiwick` | Owner name is outside the apex. |
-        | 422 | `type_not_allowed` | Type policy, including plain NSEC, non-apex NS, URI outside the apex and `_icon.<apex>`, non-apex WALLET, a CNAME beside other data, or data strictly below a DNAME. |
+        | 422 | `type_not_allowed` | Type policy, including non-apex NS, URI outside the apex and `_icon.<apex>`, non-apex WALLET, a CNAME beside other data, or data strictly below a DNAME. |
         | 422 | `duplicate_rrset` | Duplicate owner and type, or RRSIG TTLs that disagree. |
         | 422 | `bad_soa` | Not exactly one SOA at the apex. |
         | 422 | `serial_in_future` | SOA serial is too far ahead of the clock. |
         | 422 | `serial_stale` | SOA serial is older than the freshness window. |
         | 422 | `ttl_out_of_range` | TTL outside the configured bounds. |
         | 422 | `bad_dnskey` | DNSKEY set is missing, or not protocol 3, algorithm 13, 14, or 15, flags 256 or 257, with a flags-257 KSK. The KSK and the ZSK use the same algorithm. |
-        | 422 | `bad_nsec3param` | NSEC3PARAM is missing or not RFC 9276 (algorithm 1, flags 0, iterations 0, empty salt). |
+        | 422 | `bad_nsec3param` | NSEC3PARAM is missing or not RFC 9276 (algorithm 1, flags 0, iterations 0, empty salt). A zone with neither NSEC nor NSEC3 returns this code. |
         | 422 | `nsec3_chain_broken` | NSEC3 set does not cover the zone as a single closed chain. |
+        | 422 | `nsec_chain_broken` | NSEC set is not one closed chain in canonical order over the owner names that hold RRsets, or a type bitmap does not list NSEC, RRSIG, and the data types at that name. |
+        | 422 | `mixed_denial` | The zone contains both NSEC and NSEC3 or NSEC3PARAM. |
         | 422 | `rrsig_incomplete` | A covered set has no RRSIG, or an RRSIG covers a set that is absent. |
         | 422 | `rrsig_key_mismatch` | RRSIG metadata does not match the RRset or a DNSKEY. |
         | 422 | `rrsig_window` | RRSIG inception, expiry, or lifetime is outside policy. Lifetime is at most 30 days. Remaining validity may be zero. |
@@ -470,12 +472,19 @@ paths:
         | 429 | `rate_limited` | One of the limits above. |
         | 503 | `parent_lookup_unavailable` | Resolver or parent nameservers did not answer. |
 
-        User zones are NSEC3. Plain NSEC is `type_not_allowed`. `DNAME` is
-        accepted, including `keys.<apex>` pointing outside the zone. Data at
-        a name strictly below a DNAME owner is `type_not_allowed`, because
-        DNS would not serve it. Records at the DNAME owner are accepted,
-        except a CNAME beside other data. NSEC3 records are the denial chain,
-        not occluded data. `WALLET` (IANA 262) is accepted only at the apex.
+        A user zone uses either NSEC or NSEC3. NSEC3 parameters are RFC 9276:
+        algorithm 1, flags 0, iterations 0, empty salt. An NSEC record exists
+        only at an owner name that holds an RRset, including the apex, and
+        not at an empty non-terminal. Its type bitmap lists NSEC, RRSIG, and
+        the data types at that name. The chain is one cycle in canonical
+        order and the last NSEC points at the apex. A zone that uses both
+        schemes is `mixed_denial`. A zone that uses neither is
+        `bad_nsec3param`. `DNAME` is accepted, including `keys.<apex>`
+        pointing outside the zone. Data at a name strictly below a DNAME
+        owner is `type_not_allowed`, because DNS would not serve it. Records
+        at the DNAME owner are accepted, except a CNAME beside other data.
+        NSEC and NSEC3 records are the denial chain, not occluded data.
+        `WALLET` (IANA 262) is accepted only at the apex.
         `URI` is accepted at the apex and at `_icon.<apex>` (RFC 7553).
         WALLET rdata is two character-strings (type, identifier) or four
         (type, identifier, description, sort order). Obsolete, experimental,
@@ -606,10 +615,10 @@ paths:
                     error: glue_missing
                     message: in-bailiwick NS ns1.user.example. has no A or AAAA in the zone
                 nsec:
-                  summary: Plain NSEC is refused before any parent lookup
+                  summary: An NSEC next name that breaks the chain is refused before any parent lookup
                   value:
-                    error: type_not_allowed
-                    message: plain NSEC zones are rejected; NSEC3 is required
+                    error: nsec_chain_broken
+                    message: NSEC at user.example. does not point at the next owner name
         "429":
           description: |
             `rate_limited`. The message is one of `upload rate limit exceeded`,
@@ -1038,6 +1047,8 @@ components:
                 - bad_dnskey
                 - bad_nsec3param
                 - nsec3_chain_broken
+                - nsec_chain_broken
+                - mixed_denial
                 - rrsig_incomplete
                 - rrsig_key_mismatch
                 - rrsig_window
