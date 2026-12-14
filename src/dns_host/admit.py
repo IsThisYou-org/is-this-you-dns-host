@@ -83,7 +83,7 @@ def admit(body: dict, url_apex, settings, store, lookup, _notifier,
             )
         lookup_started = time.perf_counter()
         try:
-            delegation = parent_checks(zone, settings, lookup, already_hosted=already_hosted)
+            delegation = parent_checks(zone, settings, lookup)
             # The parent name is known here. Stop a flood of submissions
             # under that parent before the DS re-check or signature work.
             parent_name = delegation.parent_zone.to_text()

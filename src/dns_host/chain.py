@@ -15,8 +15,12 @@ answer is retried once with ``ct=1``. ``cd`` follows ``settings.doh_cd``.
 
 Delegation NS are not taken from a recursive lookup. Each zone cut is
 asked through the resolver API with ``rd=0`` and ``servers=`` set to a
-pair of the parent zone's nameservers. Those NS records are unsigned.
-The DS is what proves the chain.
+pair of the parent zone's nameservers. The zones are co-hosted only
+when that child NS response has AA set, the NS RRset is in the answer
+section, an RRSIG names the child apex as its signer, and the RRSIG
+validates under a child DNSKEY that matches the parent DS. The DNSKEY
+is read from the same nameservers. Any miss is not an error. The DS
+is what proves the chain.
 """
 
 from __future__ import annotations
@@ -60,12 +64,11 @@ class Delegation:
     # Kept so the DS can be asked of the parent again if it looks stale.
     parent_keys: dns.rrset.RRset | None = None
     parent_servers: list | None = None
-    # True when the child NS RRset was read from the answer section.
-    # A referral lives in the authority section.
-    ns_from_answer: bool = False
-    # The parent zone's own apex NS names. Overlap with service_ns means
-    # this hosting service also serves the parent zone.
-    parent_zone_ns: list | None = None
+    # True when the child NS response proves the zones are co-hosted:
+    # AA is set, the NS RRset is in the answer section, and an RRSIG by
+    # the child apex validates under a child DNSKEY that matches the
+    # parent DS. Any miss leaves this false, and the NS sets are compared.
+    ns_authoritative: bool = False
 
 
 class _Budget:
@@ -264,7 +267,6 @@ def _walk_from_root(lookup,
         cache=cache,
         root_id=root_id,
         budget=budget,
-        parent_zone_ns=[rdata.target for rdata in ns_rrset],
     )
 
 
@@ -275,8 +277,9 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
     ``rd=0`` with no server is the merged local root. For a Handshake TLD
     that answer is the Handshake node's own data. The two RRsets are the
     anchor: a signature is ignored, and a missing one is not required.
-    Another NXDOMAIN keeps the ICANN error. From the TLD DNSKEY downward
-    the checks are the ordinary ones.
+    Another NXDOMAIN keeps the ICANN error. When the apex is the TLD,
+    that NS response takes the same co-hosting proof as a later cut.
+    From the TLD DNSKEY downward the checks are the ordinary ones.
     """
 
     tld = icann.name
@@ -309,7 +312,9 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
             proved_ds_absent=False,
             parent_keys=None,
             parent_servers=None,
-            ns_from_answer=_answer_has_type(ns_response, tld, NS),
+            ns_authoritative=_cohosted_child_ns(lookup, settings,
+                                                ns_response, tld, ds_rrset,
+                                                [None], now),
         )
     child_servers = [rdata.target.to_text() for rdata in ns_rrset]
     child_dnskey, _child_dnskey_sigs = _cached_dnskey(
@@ -343,7 +348,6 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
         root_id="handshake",
         budget=budget,
         start_below=tld,
-        parent_zone_ns=parent_names,
     )
 
 
@@ -386,13 +390,7 @@ def _descend(
     root_id,
     budget,
     start_below=None,
-    parent_zone_ns=None,
 ) -> Delegation:
-    # Names in the current parent zone's own NS RRset. The root walk passes
-    # the verified root NS. Each step down replaces this with the child
-    # zone's validated apex NS, which is the next parent.
-    current_parent_ns = (list(parent_zone_ns) if parent_zone_ns is not None
-                         else _name_list(parent_servers))
     labels = apex.labels[:-1]
     for depth in range(len(labels), 0, -1):
         child = dns.name.Name(labels[depth - 1:] + (b"", ))
@@ -496,8 +494,10 @@ def _descend(
                 proved_ds_absent=proved_absent,
                 parent_keys=parent_keys,
                 parent_servers=recheck_servers,
-                ns_from_answer=_answer_has_type(ns_response, child, NS),
-                parent_zone_ns=list(current_parent_ns),
+                ns_authoritative=_cohosted_child_ns(lookup, settings,
+                                                    ns_response, child,
+                                                    ds_rrset, ns_servers,
+                                                    now),
             )
         if proved_absent:
             raise InsecureDelegation(
@@ -523,10 +523,9 @@ def _descend(
             raise ApiError(503, "parent_lookup_unavailable",
                            f"authoritative NS for {child} was not returned")
         _verify(auth_ns, auth_ns_sigs, child, child_dnskey, now, f"NS {child}")
-        current_parent_ns = [rdata.target for rdata in auth_ns]
         parent_zone = child
         parent_keys = child_dnskey
-        parent_servers = [name.to_text() for name in current_parent_ns]
+        parent_servers = [rdata.target.to_text() for rdata in auth_ns]
     raise ApiError(403, "parent_chain_invalid", f"walk did not reach {apex}")
 
 
@@ -678,41 +677,107 @@ def _query_once(lookup, settings, qname, rdtype, batch):
     return response
 
 
-def _answer_has_type(response, qname, rdtype) -> bool:
-    """True when the answer section has ``rdtype`` at ``qname``.
+def _response_aa(response) -> bool:
+    """True when the response had the AA bit set. A missing flag is not AA."""
 
-    A co-hosted authoritative server returns the child zone's apex NS here.
-    A parent delegation referral carries that NS in the authority section.
+    return bool(getattr(response, "aa", False))
+
+
+def _cohosted_child_ns(lookup, settings, response, child, ds_rrset, servers,
+                       now) -> bool:
+    """True when the parent nameserver answered the child zone's own NS.
+
+    All four of these are required: AA is set, the NS RRset is in the
+    answer section, an RRSIG names ``child`` as its signer, and that
+    RRSIG validates under a child DNSKEY that matches ``ds_rrset``. The
+    DNSKEY is fetched from ``servers`` (the nameservers just asked for
+    the NS), with ``rd=0`` and ``do=1``, only when the other parts hold.
+    A missing or bad signature is not co-hosting, and it is not an error.
     """
 
-    if response is None:
+    if not _response_aa(response) or ds_rrset is None or len(ds_rrset) == 0:
         return False
+    ns_rrset, sigs = _answer_rrset(response, child, NS)
+    child_sigs = [sig for sig in sigs if _signed_by(sig, child)]
+    if ns_rrset is None or not child_sigs:
+        return False
+    dnskey = _dnskey_matching_ds(lookup, settings, child, servers, ds_rrset,
+                                 now)
+    if dnskey is None:
+        return False
+    sig_rr = dns.rrset.from_rdata(child, ns_rrset.ttl, *child_sigs)
+    try:
+        _verify(ns_rrset, sig_rr, child, dnskey, now, f"NS {child}")
+    except ApiError:
+        return False
+    return True
+
+
+def _dnskey_matching_ds(lookup, settings, name, servers, ds_rrset, now):
+    """Child DNSKEY from ``servers`` that matches ``ds_rrset``, or None.
+
+    The RRset is kept only when a key matches the DS and the DNSKEY
+    RRSIG validates under that key. Failure is not an error.
+    """
+
+    try:
+        dnskey, sigs = _query_type(lookup, settings, name, "DNSKEY", servers)
+    except (ApiError, LookupError):
+        return None
+    if dnskey is None or sigs is None:
+        return None
+    matched = _keys_matching_ds(name, dnskey, list(ds_rrset))
+    if not matched:
+        return None
+    try:
+        _verify(dnskey, sigs, name,
+                _rrset_of(name, dnskey.ttl, matched), now,
+                f"DNSKEY {name}")
+    except ApiError:
+        return None
+    return dnskey
+
+
+def _answer_rrset(response, qname, rdtype):
+    """``(rrset, signature rdatas)`` for ``rdtype`` in the answer section."""
+
+    if response is None:
+        return None, []
     want = int(rdtype)
     try:
         qcanon = qname.canonicalize()
     except Exception:
-        return False
+        return None, []
+    data = []
+    sigs = []
+    ttl = 0
     for item in getattr(response, "answer", None) or []:
         try:
             owner = normalise_name(item.name, allow_root=True)
             rdata = item.to_rdata()
         except Exception:
             continue
-        if owner.canonicalize() == qcanon and int(rdata.rdtype) == want:
-            return True
-    return False
-
-
-def _name_list(servers) -> list:
-    names = []
-    for server in servers or []:
-        if isinstance(server, dns.name.Name):
-            names.append(server)
+        if owner.canonicalize() != qcanon:
             continue
-        text = str(server).strip()
-        if text:
-            names.append(normalise_name(text, allow_root=True))
-    return names
+        if int(rdata.rdtype) == want:
+            data.append(rdata)
+            ttl = item.ttl or ttl
+        elif int(rdata.rdtype) == int(RRSIG) and int(
+                rdata.type_covered) == want:
+            sigs.append(rdata)
+    if not data:
+        return None, sigs
+    return dns.rrset.from_rdata(qname, ttl or 300, *data), sigs
+
+
+def _signed_by(rdata, name) -> bool:
+    signer = getattr(rdata, "signer", None)
+    if not isinstance(signer, dns.name.Name):
+        return False
+    try:
+        return signer.canonicalize() == name.canonicalize()
+    except Exception:
+        return False
 
 
 def _extract(response: LookupResponse, qname: dns.name.Name, rdtype: str):

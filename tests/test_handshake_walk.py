@@ -233,6 +233,7 @@ def test_handshake_tld_apex_trusts_ds_and_ns_without_a_root_key(
     ]
     delegation = authenticate_parent(api, env.settings, apex)
     assert delegation.parent_zone == root
+    assert delegation.ns_authoritative is False
     assert [name.to_text() for name in delegation.ns_names] == ["ns1.hnstld."]
     assert delegation.parent_servers is None
     plain = [
@@ -246,6 +247,75 @@ def test_handshake_tld_apex_trusts_ds_and_ns_without_a_root_key(
     logged = [line for line in syslog_lines if "handshake fallback" in line]
     assert logged
     assert "192.0.2.9" in logged[0]
+
+
+@pytest.mark.parametrize("signed_ns", [True, False])
+def test_handshake_tld_apex_cohost_follows_the_ns_proof(env, signed_ns):
+    get_process_cache().clear()
+    now = env.settings.now()
+    inception, expiration = now - 120, now + 10 * 86400
+    root = dns.name.root
+    apex = dns.name.from_text("hnstld.")
+    icann = ["a.root-servers.net.", "b.root-servers.net."]
+    icann_ksk_priv, icann_ksk = generate_key(257)
+    icann_zsk_priv, icann_zsk = generate_key(256)
+    ksk_priv, ksk = generate_key(257)
+    zsk_priv, zsk = generate_key(256)
+
+    def signed(rrset, private, dnskey, signer):
+        return _signed(rrset, private, dnskey, signer, inception, expiration)
+
+    icann_dnskey = dns.rrset.from_rdata(root, 300, icann_ksk, icann_zsk)
+    icann_ns = dns.rrset.from_text(root, 300, "IN", "NS", *icann)
+    nsec = dns.rrset.from_text("h.", 300, "IN", "NSEC",
+                               "i. NS SOA RRSIG NSEC DNSKEY")
+    fresh = dns.rrset.from_rdata(apex, 300,
+                                 dns.dnssec.make_ds(apex, ksk, "SHA256"))
+    child_ns = dns.rrset.from_text(apex, 300, "IN", "NS", "ns1.hnstld.")
+    child_dnskey = dns.rrset.from_rdata(apex, 300, ksk, zsk)
+    denial = _nx(signed(nsec, icann_zsk_priv, icann_zsk, root))
+    if signed_ns:
+        ns_answer = signed(child_ns, zsk_priv, zsk, apex)
+    else:
+        ns_answer = _items(child_ns)
+
+    def decide(call):
+        name, rdtype = call["name"], call["type"]
+        servers = call["servers"]
+        if servers == icann and name == "hnstld.":
+            return denial
+        if servers == icann and name == "." and rdtype == "DNSKEY":
+            return LookupResponse(status=0,
+                                  answer=signed(icann_dnskey, icann_ksk_priv,
+                                                icann_ksk, root))
+        if servers == icann and name == "." and rdtype == "NS":
+            return LookupResponse(status=0,
+                                  answer=signed(icann_ns, icann_zsk_priv,
+                                                icann_zsk, root))
+        if (servers is None and call["rd"] == 0 and name == "hnstld."
+                and rdtype == "DS"):
+            return LookupResponse(status=0,
+                                  answer=signed(fresh, icann_zsk_priv,
+                                                icann_zsk, root))
+        if (servers is None and call["rd"] == 0 and name == "hnstld."
+                and rdtype == "NS"):
+            return LookupResponse(status=0, aa=True, answer=ns_answer)
+        if (servers is None and call["rd"] == 0 and name == "hnstld."
+                and rdtype == "DNSKEY"):
+            return LookupResponse(
+                status=0,
+                aa=True,
+                answer=signed(child_dnskey, ksk_priv, ksk, apex))
+        if servers is None and name == "." and rdtype == "NS":
+            return LookupResponse(status=0, answer=_items(icann_ns))
+        return LookupResponse(status=2)
+
+    api = Api(decide)
+    env.settings.trust_anchors = [
+        dns.dnssec.make_ds(root, icann_ksk, "SHA256")
+    ]
+    delegation = authenticate_parent(api, env.settings, apex)
+    assert delegation.ns_authoritative is signed_ns
 
 
 def test_tld_missing_is_the_exception_type_not_the_message():

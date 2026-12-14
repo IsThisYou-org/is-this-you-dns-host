@@ -99,6 +99,12 @@ def test_truncated_answer_is_retried_with_ct():
     assert "ct=1" in seen[1]
 
 
+def test_aa_boolean_is_kept_and_a_missing_aa_is_false():
+    assert parse_doh_json({"Status": 0, "AA": True}).aa is True
+    assert parse_doh_json({"Status": 0, "AA": False}).aa is False
+    assert parse_doh_json({"Status": 0}).aa is False
+
+
 def test_servers_is_a_comma_separated_pair_and_responder_is_optional():
     assert parse_doh_json({"Status": 0}).responder is None
     assert parse_doh_json({"Status": 0, "Responder": "  "}).responder is None

@@ -199,9 +199,12 @@ class Lab:
              server,
              rrset,
              sigs,
-             section="answer") -> None:
+             section="answer",
+             aa=None) -> None:
         items = _pack(rrset, sigs)
-        response = LookupResponse(status=0, aa=sigs is not None)
+        if aa is None:
+            aa = sigs is not None
+        response = LookupResponse(status=0, aa=aa)
         if section == "answer":
             response.answer = items
         else:

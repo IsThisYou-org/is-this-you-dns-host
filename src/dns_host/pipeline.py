@@ -23,7 +23,6 @@ from dns_host.chain import (
 from dns_host.denial import check_nsec3
 from dns_host.errors import ApiError
 from dns_host.logutil import log
-from dns_host.names import normalise_name
 from dns_host.rrtypes import WALLET_TYPE, admission_block_reason, type_name
 from dns_host.zone import ParsedZone
 
@@ -361,54 +360,27 @@ def offline_checks(zone: ParsedZone, settings, held_serial: int | None) -> int:
     return serial
 
 
-def parent_checks(zone: ParsedZone, settings, lookup, already_hosted: bool = False) -> Delegation:
+def parent_checks(zone: ParsedZone, settings, lookup) -> Delegation:
     delegation = authenticate_parent(lookup, settings, zone.apex)
-    # An answer-section child NS is the apex NS of a zone the queried
-    # nameserver already serves, so it is the previous apex set rather than
-    # the parent's referral. Requiring it to match blocks the replacement
-    # upload. The skip applies when this service hosts the parent (its NS
-    # shares a name with service_ns) or the zone is already in the catalog.
-    # Vanity hostnames for the same servers do not share a name with
-    # service_ns. A referral in the authority section is always compared.
-    # DS stays on the parent side of the cut and is checked below either way.
-    if _skip_parent_ns_set(delegation, settings, already_hosted):
+    # A co-hosted nameserver answered from the child zone: AA is set, the
+    # NS RRset is in the answer section, and an RRSIG by the child apex
+    # validates under a child DNSKEY that matches the parent DS. That set
+    # is the child's own apex, and comparing it blocks a replacement
+    # upload. A referral, an answer without AA, or a missing or bad
+    # signature is compared. None of those is an error by itself. DS stays
+    # on the parent side of the cut and is checked below either way.
+    if delegation.ns_authoritative:
         log(
             "info",
-            "skipping parent NS set check for an answer-section child NS",
+            "skipping parent NS set check for a co-hosted child zone",
             apex=zone.apex.to_text(),
             parent=delegation.parent_zone.to_text(),
-            already_hosted=already_hosted,
         )
     else:
         _require_parent_ns_set(zone, delegation, settings)
     if delegation.proved_ds_absent or delegation.ds_rrset is None or len(delegation.ds_rrset) == 0:
         raise _err(403, "parent_ds_missing", "parent has no DS for this apex")
     return delegation
-
-
-def _skip_parent_ns_set(delegation: Delegation, settings, already_hosted: bool) -> bool:
-    """Skip the parent NS set checks for an answer-section child NS.
-
-    The child NS RRset was read from the answer section, and either the
-    parent zone's own NS shares a name with ``service_ns`` or the zone is
-    already in the catalog.
-    """
-
-    if not delegation.ns_from_answer:
-        return False
-    if already_hosted:
-        return True
-    return _parent_zone_ns_overlaps_service(delegation, settings)
-
-
-def _parent_zone_ns_overlaps_service(delegation: Delegation, settings) -> bool:
-    service = {name.canonicalize() for name in settings.service_ns}
-    parent = set()
-    for name in delegation.parent_zone_ns or []:
-        if not isinstance(name, dns.name.Name):
-            name = normalise_name(str(name), allow_root=True)
-        parent.add(name.canonicalize())
-    return bool(service & parent)
 
 
 def _require_parent_ns_set(zone: ParsedZone, delegation: Delegation, settings) -> None:

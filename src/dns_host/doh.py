@@ -8,7 +8,7 @@ set, which asks the API to use TCP. ``servers`` is a comma-separated pair
 returns the fastest answer. ``do=1`` responses may carry base64 ``rdata``;
 that wire form is preferred over presentation text. A top-level
 ``Responder`` is kept when the API sends one. ``TC`` is kept on the
-response.
+response. ``AA`` is a top-level boolean; a missing ``AA`` is false.
 """
 
 from __future__ import annotations
