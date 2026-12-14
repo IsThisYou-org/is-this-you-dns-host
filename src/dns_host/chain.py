@@ -29,6 +29,7 @@ from dataclasses import dataclass
 
 import dns.dnssec
 import dns.name
+import dns.rcode
 import dns.rdatatype
 import dns.rrset
 
@@ -36,6 +37,15 @@ from dns_host.denial import bitmap_types
 from dns_host.dnskey_cache import get_process_cache
 from dns_host.doh import Lookup, LookupError, LookupResponse
 from dns_host.errors import ApiError
+from dns_host.explain import (
+    answered_clause,
+    dnskey_summary,
+    ds_summary,
+    join_servers,
+    name_text,
+    server_clause,
+    who_answered,
+)
 from dns_host.logutil import log
 from dns_host.names import normalise_name
 from dns_host.parent_ns import query_parent_servers
@@ -69,6 +79,9 @@ class Delegation:
     # the child apex validates under a child DNSKEY that matches the
     # parent DS. Any miss leaves this false, and the NS sets are compared.
     ns_authoritative: bool = False
+    # Server that returned the child NS, and the one that returned the DS.
+    ns_answered_by: str | None = None
+    ds_answered_by: str | None = None
 
 
 class _Budget:
@@ -103,8 +116,7 @@ class _BudgetLookup:
         return self.inner.query(name, rdtype, **kwargs)
 
 
-def authenticate_parent(lookup: Lookup, settings,
-                        apex: dns.name.Name) -> Delegation:
+def authenticate_parent(lookup: Lookup, settings, apex: dns.name.Name) -> Delegation:
     """Return the authenticated parent delegation for ``apex``."""
 
     budget = _Budget(settings.max_doh_queries_per_walk)
@@ -112,8 +124,7 @@ def authenticate_parent(lookup: Lookup, settings,
     now = settings.now()
     try:
         if not settings.trust_anchors:
-            raise ApiError(403, "parent_chain_invalid",
-                           "no trust anchors are configured")
+            raise ApiError(403, "parent_chain_invalid", "trust anchor is not configured")
         cache = get_process_cache()
         try:
             return _walk_from_root(
@@ -129,8 +140,7 @@ def authenticate_parent(lookup: Lookup, settings,
             )
         except ApiError as first:
             if _tld_missing(first):
-                return _handshake_from_tld(capped, settings, apex, now, first,
-                                           cache, budget)
+                return _handshake_from_tld(capped, settings, apex, now, first, cache, budget)
             raise
     except LookupError as exc:
         raise ApiError(503, "parent_lookup_unavailable", str(exc)) from exc
@@ -144,8 +154,7 @@ class TldMissingAtRoot(ApiError):
     is that TLD.
     """
 
-    def __init__(self, status: int, error: str, message: str,
-                 name: dns.name.Name):
+    def __init__(self, status: int, error: str, message: str, name: dns.name.Name):
         super().__init__(status, error, message)
         self.name = name
 
@@ -208,8 +217,7 @@ def _cut_error(parent_zone,
                proved: bool = False) -> ApiError:
     """The zone-cut failure. Root NXDOMAIN is ``TldMissingAtRoot``."""
 
-    missing = parent_zone == dns.name.root and (proved or any(
-        _is_nxdomain(response) for response in responses))
+    missing = parent_zone == dns.name.root and (proved or any(_is_nxdomain(response) for response in responses))
     if missing:
         return TldMissingAtRoot(status, error, message, name)
     return kind(status, error, message)
@@ -232,11 +240,10 @@ def _walk_from_root(lookup,
     if root_servers:
         zone_servers = list(root_servers)
     else:
-        hint, _hint_sigs = _query_type(lookup, settings, dns.name.root, "NS",
-                                       [None])
+        hint, _hint_sigs = _query_type(lookup, settings, dns.name.root, "NS", [None])
         if hint is None:
             raise ApiError(503, "parent_lookup_unavailable",
-                           "root NS was not returned")
+                           f"NS lookup for {name_text(dns.name.root)} returned no root NS RRset")
         zone_servers = [rdata.target.to_text() for rdata in hint]
     dnskey, _dnskey_sigs = _cached_dnskey(
         lookup,
@@ -249,12 +256,16 @@ def _walk_from_root(lookup,
         cache,
         root_id,
     )
-    ns_rrset, ns_sigs = _query_type(lookup, settings, dns.name.root, "NS",
-                                    zone_servers)
+    ns_rrset, ns_sigs, ns_response = _query_type(lookup,
+                                                 settings,
+                                                 dns.name.root,
+                                                 "NS",
+                                                 zone_servers,
+                                                 with_response=True)
     if ns_rrset is None or ns_sigs is None:
         raise ApiError(503, "parent_lookup_unavailable",
-                       "root NS was not returned")
-    _verify(ns_rrset, ns_sigs, dns.name.root, dnskey, now, "root NS")
+                       "root NS was not returned" + server_clause(ns_response, zone_servers, failed=True))
+    _verify(ns_rrset, ns_sigs, dns.name.root, dnskey, now, "root NS", who_answered(ns_response, zone_servers))
     return _descend(
         lookup,
         settings,
@@ -270,8 +281,7 @@ def _walk_from_root(lookup,
     )
 
 
-def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
-                        cache, budget) -> Delegation:
+def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot, cache, budget) -> Delegation:
     """Trust the TLD DS and NS from the API's local root, then walk down.
 
     ``rd=0`` with no server is the merged local root. For a Handshake TLD
@@ -297,12 +307,13 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
         raise icann
     if ns_rrset is None:
         raise ApiError(403, "parent_chain_invalid",
-                       f"parent served no delegation for {tld}")
+                       f"parent NS for {name_text(tld)}{server_clause(ns_response)} is missing")
     if ds_rrset is None:
         raise ApiError(
             403,
             "parent_chain_invalid",
-            f"DS for {tld} was not returned and its absence was not authenticated",
+            f"DS for {name_text(tld)}{server_clause(ds_response)} was not returned "
+            "and its absence was not authenticated",
         )
     if apex == tld:
         return Delegation(
@@ -312,9 +323,9 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
             proved_ds_absent=False,
             parent_keys=None,
             parent_servers=None,
-            ns_authoritative=_cohosted_child_ns(lookup, settings,
-                                                ns_response, tld, ds_rrset,
-                                                [None], now),
+            ns_authoritative=_cohosted_child_ns(lookup, settings, ns_response, tld, ds_rrset, [None], now),
+            ns_answered_by=who_answered(ns_response),
+            ds_answered_by=who_answered(ds_response),
         )
     child_servers = [rdata.target.to_text() for rdata in ns_rrset]
     child_dnskey, _child_dnskey_sigs = _cached_dnskey(
@@ -324,16 +335,17 @@ def _handshake_from_tld(lookup, settings, apex, now, icann: TldMissingAtRoot,
         child_servers,
         list(ds_rrset),
         now,
-        f"DNSKEY {tld}",
+        f"DNSKEY {name_text(tld)}",
         cache,
         "handshake",
     )
-    auth_ns, auth_ns_sigs = _query_type(lookup, settings, tld, "NS",
-                                        child_servers)
+    auth_ns, auth_ns_sigs = _query_type(lookup, settings, tld, "NS", child_servers)
     if auth_ns is None or auth_ns_sigs is None:
         raise ApiError(503, "parent_lookup_unavailable",
-                       f"authoritative NS for {tld} was not returned")
-    _verify(auth_ns, auth_ns_sigs, tld, child_dnskey, now, f"NS {tld}")
+                       f"NS for {name_text(tld)} was not returned" +
+                       server_clause(None, child_servers, failed=True))
+    _verify(auth_ns, auth_ns_sigs, tld, child_dnskey, now, f"NS {name_text(tld)}",
+            join_servers(child_servers))
     parent_names = [rdata.target for rdata in auth_ns]
     return _descend(
         lookup,
@@ -363,16 +375,16 @@ def _responders(*responses) -> str | None:
 def _query_no_server(lookup, settings, name, rdtype: str):
     """One ``rd=0`` query with neither ``server`` nor ``servers``."""
 
-    rrset, _sigs, response = _query_type(lookup,
-                                         settings,
-                                         name,
-                                         rdtype, [None],
-                                         with_response=True)
+    rrset, _sigs, response = _query_type(lookup, settings, name, rdtype, [None], with_response=True)
     if int(response.status) not in (0, 3):
+        shown = name_text(name)
+        rcode_name = dns.rcode.to_text(int(response.status))
         raise ApiError(
             503,
             "parent_lookup_unavailable",
-            f"{rdtype} lookup for {name if isinstance(name, str) else name.to_text()} failed: status {response.status}",
+            f"{rdtype} lookup for {shown}"
+            f"{server_clause(response, failed=True)} failed: "
+            f"status {response.status} ({rcode_name})",
         )
     return rrset, response
 
@@ -394,8 +406,7 @@ def _descend(
     labels = apex.labels[:-1]
     for depth in range(len(labels), 0, -1):
         child = dns.name.Name(labels[depth - 1:] + (b"", ))
-        if start_below is not None and (child == start_below or
-                                        not start_below.is_superdomain(child)):
+        if start_below is not None and (child == start_below or not start_below.is_superdomain(child)):
             continue
         is_target = child == apex
         # TLD DS and TLD delegation NS are both root-zone data, so both
@@ -407,86 +418,79 @@ def _descend(
         else:
             ds_servers = parent_servers
             ns_servers = parent_servers
-        ds_rrset, ds_sigs, ds_response = _query_type(lookup,
-                                                     settings,
-                                                     child,
-                                                     "DS",
-                                                     ds_servers,
-                                                     with_response=True)
+        ds_rrset, ds_sigs, ds_response = _query_type(lookup, settings, child, "DS", ds_servers, with_response=True)
         # The parent is asked with rd=0. A recursive query for this NS
         # follows the referral into the child, which is not served until
         # admission, and that SERVFAIL must not be reported as the answer.
         # An NXDOMAIN here is the response, not an error from parent_ns.
-        _ns_rrset, _ns_sigs, ns_response = _query_type(lookup,
-                                                       settings,
-                                                       child,
-                                                       "NS",
-                                                       ns_servers,
-                                                       with_response=True)
+        _ns_rrset, _ns_sigs, ns_response = _query_type(lookup, settings, child, "NS", ns_servers, with_response=True)
         if ns_response is None or int(ns_response.status) not in (0, 3):
             status = getattr(ns_response, "status", None)
             reached = status is not None
-            detail = f"status {status}" if reached else "no response"
+            if reached:
+                detail = (f"status {status} "
+                          f"({dns.rcode.to_text(int(status))})")
+            else:
+                detail = "no response"
+            asked = who_answered(ns_response, ns_servers)
+            if asked:
+                detail = f"{asked}: {detail}"
             from dns_host.parent_ns import delegation_lookup_error
             raise delegation_lookup_error(child, reached, [detail])
         ns_rrset = _ns_rrset
         denial = (ns_response, ds_response)
-        proved_missing = _proved_nxdomain(
-            child, ns_response,
-            parent_zone, parent_keys, now) or _proved_nxdomain(
-                child, ds_response, parent_zone, parent_keys, now)
+        place = server_clause(ns_response, ns_servers)
+        if not place:
+            place = server_clause(ds_response, ds_servers)
+        proved_missing = _proved_nxdomain(child, ns_response, parent_zone, parent_keys, now) or _proved_nxdomain(
+            child, ds_response, parent_zone, parent_keys, now)
         if proved_missing:
             raise _cut_error(
                 parent_zone,
                 denial,
                 403,
                 "parent_ds_missing",
-                f"{child} does not exist under {parent_zone}",
+                f"{name_text(child)} does not exist under {name_text(parent_zone)}{place}",
                 child,
                 NameDoesNotExist,
                 proved=True,
             )
         if _is_nxdomain(ds_response) and _is_nxdomain(ns_response):
             raise _cut_error(parent_zone, denial, 403, "parent_chain_invalid",
-                             f"unauthenticated NXDOMAIN for {child}", child,
+                             f"NXDOMAIN for {name_text(child)}{place} was not authenticated", child,
                              NameDoesNotExist)
         if ns_rrset is None:
-            if not is_target and (_proved_nodata(
-                    child, NS, ns_response, parent_zone, parent_keys,
-                    now) or _proved_nodata(child, NS, ds_response, parent_zone,
-                                           parent_keys, now)):
+            if not is_target and (_proved_nodata(child, NS, ns_response, parent_zone, parent_keys, now)
+                                  or _proved_nodata(child, NS, ds_response, parent_zone, parent_keys, now)):
                 continue
             raise _cut_error(parent_zone, denial, 403, "parent_chain_invalid",
-                             f"parent served no delegation for {child}", child,
-                             NoDelegation)
+                             f"parent NS for {name_text(child)}{place} is missing", child, NoDelegation)
         proved_absent = False
         if ds_rrset is None:
-            proved_absent = _proved_nodata(child, DS, ds_response, parent_zone,
-                                           parent_keys, now)
+            proved_absent = _proved_nodata(child, DS, ds_response, parent_zone, parent_keys, now)
             if not proved_absent:
+                ds_place = server_clause(ds_response, ds_servers)
                 raise _cut_error(
                     parent_zone,
                     denial,
                     403,
                     "parent_chain_invalid",
-                    f"DS for {child} was not returned and its absence was not authenticated",
+                    f"DS for {name_text(child)}{ds_place} was not returned and its "
+                    "absence was not authenticated",
                     child,
                     DsNotAuthenticated,
                 )
         else:
             if ds_sigs is None:
-                raise _cut_error(parent_zone, denial, 403,
-                                 "parent_chain_invalid",
-                                 f"DS for {child} has no RRSIG", child,
-                                 DsUnsigned)
-            _verify(ds_rrset, ds_sigs, parent_zone, parent_keys, now,
-                    f"DS {child}")
+                ds_place = server_clause(ds_response, ds_servers)
+                raise _cut_error(parent_zone, denial, 403, "parent_chain_invalid",
+                                 f"DS for {name_text(child)}{ds_place} has no RRSIG", child, DsUnsigned)
+            _verify(ds_rrset, ds_sigs, parent_zone, parent_keys, now, f"DS {name_text(child)}",
+                    who_answered(ds_response, ds_servers))
         if is_target:
             # A TLD's DS lives at the root. Re-check it at this walk's
             # root servers, not at names from the root NS RRset.
-            recheck_servers = list(
-                zone_servers) if parent_zone == dns.name.root else list(
-                    parent_servers)
+            recheck_servers = list(zone_servers) if parent_zone == dns.name.root else list(parent_servers)
             return Delegation(
                 parent_zone=parent_zone,
                 ns_names=[rdata.target for rdata in ns_rrset],
@@ -494,16 +498,17 @@ def _descend(
                 proved_ds_absent=proved_absent,
                 parent_keys=parent_keys,
                 parent_servers=recheck_servers,
-                ns_authoritative=_cohosted_child_ns(lookup, settings,
-                                                    ns_response, child,
-                                                    ds_rrset, ns_servers,
-                                                    now),
+                ns_authoritative=_cohosted_child_ns(lookup, settings, ns_response, child, ds_rrset, ns_servers, now),
+                ns_answered_by=who_answered(ns_response, ns_servers),
+                ds_answered_by=who_answered(ds_response, ds_servers),
             )
         if proved_absent:
+            ds_place = server_clause(ds_response, ds_servers)
             raise InsecureDelegation(
                 403,
                 "parent_chain_invalid",
-                f"insecure delegation at {child}; cannot continue the chain",
+                f"DS for {name_text(child)}{ds_place} is proved absent, so the chain "
+                f"cannot continue past {name_text(child)}",
             )
         child_servers = [rdata.target.to_text() for rdata in ns_rrset]
         child_dnskey, _child_dnskey_sigs = _cached_dnskey(
@@ -513,24 +518,25 @@ def _descend(
             child_servers,
             list(ds_rrset),
             now,
-            f"DNSKEY {child}",
+            f"DNSKEY {name_text(child)}",
             cache,
             root_id,
         )
-        auth_ns, auth_ns_sigs = _query_type(lookup, settings, child, "NS",
-                                            child_servers)
+        auth_ns, auth_ns_sigs = _query_type(lookup, settings, child, "NS", child_servers)
         if auth_ns is None or auth_ns_sigs is None:
             raise ApiError(503, "parent_lookup_unavailable",
-                           f"authoritative NS for {child} was not returned")
-        _verify(auth_ns, auth_ns_sigs, child, child_dnskey, now, f"NS {child}")
+                           f"NS for {name_text(child)} was not returned" +
+                           server_clause(None, child_servers, failed=True))
+        _verify(auth_ns, auth_ns_sigs, child, child_dnskey, now, f"NS {name_text(child)}",
+                join_servers(child_servers))
         parent_zone = child
         parent_keys = child_dnskey
         parent_servers = [rdata.target.to_text() for rdata in auth_ns]
-    raise ApiError(403, "parent_chain_invalid", f"walk did not reach {apex}")
+    raise ApiError(403, "parent_chain_invalid",
+                   f"parent chain walk did not reach {name_text(apex)}")
 
 
-def direct_parent_ds(lookup, settings, apex,
-                     delegation: Delegation) -> tuple[list, str | None]:
+def direct_parent_ds(lookup, settings, apex, delegation: Delegation) -> tuple[list, str | None]:
     """DS rdatas for ``apex`` read from the parent nameservers with rd=0.
 
     The resolver may still hold a DS RRset from before the parent changed
@@ -548,27 +554,19 @@ def direct_parent_ds(lookup, settings, apex,
     found = []
     responders: list[str] = []
     try:
-        answers = query_parent_servers(lookup, settings, apex, "DS",
-                                       delegation.parent_servers, budget)
+        answers = query_parent_servers(lookup, settings, apex, "DS", delegation.parent_servers, budget)
     except LookupError as exc:
-        log("warning",
-            "direct parent DS lookup failed",
-            apex=apex.to_text(),
-            error=str(exc))
+        log("warning", "direct parent DS lookup failed", apex=apex.to_text(), error=str(exc))
         return [], None
     for label, response in answers:
         rrset, sigs = _extract(response, apex, "DS")
         if rrset is None:
             continue
         try:
-            _verify(rrset, sigs, delegation.parent_zone,
-                    delegation.parent_keys, now, f"DS {apex}")
+            _verify(rrset, sigs, delegation.parent_zone, delegation.parent_keys, now,
+                    f"DS {name_text(apex)}")
         except ApiError as exc:
-            log("warning",
-                "direct parent DS did not validate",
-                apex=apex.to_text(),
-                server=label,
-                error=exc.message)
+            log("warning", "direct parent DS did not validate", apex=apex.to_text(), server=label, error=exc.message)
             continue
         added = False
         for rdata in rrset:
@@ -580,8 +578,7 @@ def direct_parent_ds(lookup, settings, apex,
     return found, ", ".join(responders) or None
 
 
-def _cached_dnskey(lookup, settings, name, servers, ds_records, now, what,
-                   cache, root_id):
+def _cached_dnskey(lookup, settings, name, servers, ds_records, now, what, cache, root_id):
     """Return a DNSKEY RRset validated up to ``root_id``, using the worker cache."""
 
     if cache is not None:
@@ -593,20 +590,17 @@ def _cached_dnskey(lookup, settings, name, servers, ds_records, now, what,
     dnskey, signatures = _query_type(lookup, settings, name, "DNSKEY", servers)
     if dnskey is None or signatures is None:
         raise ApiError(503, "parent_lookup_unavailable",
-                       f"{what} was not returned")
+                       f"{what} was not returned" + server_clause(None, servers, failed=True))
     matched = _keys_matching_ds(name, dnskey, ds_records)
     if not matched:
         raise DsMismatch(
-            403, "parent_chain_invalid",
-            f"{what} does not match the trust anchor or parent DS")
-    _verify(dnskey, signatures, name, _rrset_of(name, dnskey.ttl, matched),
-            now, what)
+            403, "parent_chain_invalid", f"{what} does not match the trust anchor or parent DS; "
+            f"DNSKEY {dnskey_summary(dnskey)}; DS {ds_summary(ds_records)}")
+    _verify(dnskey, signatures, name, _rrset_of(name, dnskey.ttl, matched), now, what, join_servers(servers))
     if cache is not None:
         expiry = min(int(item.expiration) for item in signatures)
-        horizon = int(now) + int(
-            getattr(settings, "dnskey_cache_seconds", 3600) or 3600)
-        cache.put(root_id, name.to_text(), min(expiry, horizon), dnskey,
-                  signatures)
+        horizon = int(now) + int(getattr(settings, "dnskey_cache_seconds", 3600) or 3600)
+        cache.put(root_id, name.to_text(), min(expiry, horizon), dnskey, signatures)
     return dnskey, signatures
 
 
@@ -618,8 +612,7 @@ def _query_type(lookup, settings, name, rdtype, servers, with_response=False):
     the Handshake TLD is read.
     """
 
-    qname = name if isinstance(name, dns.name.Name) else normalise_name(
-        str(name), allow_root=True)
+    qname = name if isinstance(name, dns.name.Name) else normalise_name(str(name), allow_root=True)
     named = [server for server in (servers or []) if server]
     if named:
         batches = [named[index:index + 2] for index in range(0, len(named), 2)]
@@ -640,6 +633,7 @@ def _query_type(lookup, settings, name, rdtype, servers, with_response=False):
                 error=str(exc),
             )
             continue
+        _note_asked(response, batch)
         last_response = response
         if response.status not in (0, 3):
             continue
@@ -653,7 +647,8 @@ def _query_type(lookup, settings, name, rdtype, servers, with_response=False):
         raise ApiError(
             503,
             "parent_lookup_unavailable",
-            f"{rdtype} lookup for {qname.to_text()} failed{detail}",
+            f"{rdtype} lookup for {name_text(qname)}"
+            f"{server_clause(None, named, failed=True)} failed{detail}",
         )
     if with_response:
         return None, None, last_response
@@ -672,9 +667,21 @@ def _query_once(lookup, settings, qname, rdtype, batch):
         raise TruncatedAnswer(
             503,
             "parent_lookup_unavailable",
-            f"{rdtype} lookup for {qname.to_text()} was truncated",
+            f"{rdtype} lookup for {name_text(qname)}"
+            f"{server_clause(None, batch, failed=True)} was truncated",
         )
     return response
+
+
+def _note_asked(response, batch) -> None:
+    if response is None:
+        return
+    asked = []
+    for item in batch or []:
+        text = name_text(item).strip()
+        if text and text not in asked:
+            asked.append(text)
+    response.asked = asked
 
 
 def _response_aa(response) -> bool:
@@ -683,8 +690,7 @@ def _response_aa(response) -> bool:
     return bool(getattr(response, "aa", False))
 
 
-def _cohosted_child_ns(lookup, settings, response, child, ds_rrset, servers,
-                       now) -> bool:
+def _cohosted_child_ns(lookup, settings, response, child, ds_rrset, servers, now) -> bool:
     """True when the parent nameserver answered the child zone's own NS.
 
     All four of these are required: AA is set, the NS RRset is in the
@@ -701,13 +707,12 @@ def _cohosted_child_ns(lookup, settings, response, child, ds_rrset, servers,
     child_sigs = [sig for sig in sigs if _signed_by(sig, child)]
     if ns_rrset is None or not child_sigs:
         return False
-    dnskey = _dnskey_matching_ds(lookup, settings, child, servers, ds_rrset,
-                                 now)
+    dnskey = _dnskey_matching_ds(lookup, settings, child, servers, ds_rrset, now)
     if dnskey is None:
         return False
     sig_rr = dns.rrset.from_rdata(child, ns_rrset.ttl, *child_sigs)
     try:
-        _verify(ns_rrset, sig_rr, child, dnskey, now, f"NS {child}")
+        _verify(ns_rrset, sig_rr, child, dnskey, now, f"NS {name_text(child)}")
     except ApiError:
         return False
     return True
@@ -730,9 +735,8 @@ def _dnskey_matching_ds(lookup, settings, name, servers, ds_rrset, now):
     if not matched:
         return None
     try:
-        _verify(dnskey, sigs, name,
-                _rrset_of(name, dnskey.ttl, matched), now,
-                f"DNSKEY {name}")
+        _verify(dnskey, sigs, name, _rrset_of(name, dnskey.ttl, matched), now,
+                f"DNSKEY {name_text(name)}")
     except ApiError:
         return None
     return dnskey
@@ -762,8 +766,7 @@ def _answer_rrset(response, qname, rdtype):
         if int(rdata.rdtype) == want:
             data.append(rdata)
             ttl = item.ttl or ttl
-        elif int(rdata.rdtype) == int(RRSIG) and int(
-                rdata.type_covered) == want:
+        elif int(rdata.rdtype) == int(RRSIG) and int(rdata.type_covered) == want:
             sigs.append(rdata)
     if not data:
         return None, sigs
@@ -802,27 +805,24 @@ def _extract(response: LookupResponse, qname: dns.name.Name, rdtype: str):
             if int(rdata.rdtype) == int(want):
                 data.append(rdata)
                 ttl = item.ttl or ttl
-            elif int(rdata.rdtype) == int(RRSIG) and int(
-                    rdata.type_covered) == int(want):
+            elif int(rdata.rdtype) == int(RRSIG) and int(rdata.type_covered) == int(want):
                 sigs.append(rdata)
                 sig_ttl = item.ttl or sig_ttl
     data_rr = dns.rrset.from_rdata(qname, ttl or 300, *data) if data else None
-    sig_rr = dns.rrset.from_rdata(qname, sig_ttl or ttl or 300, *
-                                  sigs) if sigs else None
+    sig_rr = dns.rrset.from_rdata(qname, sig_ttl or ttl or 300, *sigs) if sigs else None
     return data_rr, sig_rr
 
 
-def _verify(rrset, sigs, signer, keys, now, what: str) -> None:
+def _verify(rrset, sigs, signer, keys, now, what: str, answered: str | None = None) -> None:
+    clause = answered_clause(answered)
     if rrset is None or sigs is None or len(sigs) == 0:
-        raise SignatureMissing(403, "parent_chain_invalid",
-                               f"{what} is missing a signature")
+        raise SignatureMissing(403, "parent_chain_invalid", f"{what}{clause} has no RRSIG")
     try:
         dns.dnssec.validate(rrset, sigs, {signer: keys}, now=float(now))
     except Exception as exc:
-        message = f"{what} signature did not validate: {exc}"
+        message = f"{what}{clause} signature did not validate: {exc}"
         if _outside_validity(sigs, now):
-            raise ExpiredSignature(403, "parent_chain_invalid",
-                                   message) from exc
+            raise ExpiredSignature(403, "parent_chain_invalid", message) from exc
         raise BadSignature(403, "parent_chain_invalid", message) from exc
 
 
@@ -860,8 +860,7 @@ def _key_matches_ds(name, key, ds) -> bool:
     if (int(key.flags) & 0x0101) != 0x0101:
         return False
     # make_ds hashes the canonical (lowercase) owner wire form plus the rdata.
-    calculated = dns.dnssec.make_ds(name, key,
-                                    _DIGEST_NAMES[int(ds.digest_type)])
+    calculated = dns.dnssec.make_ds(name, key, _DIGEST_NAMES[int(ds.digest_type)])
     return calculated.digest == ds.digest
 
 
@@ -902,9 +901,7 @@ def _match_digest_preference(name, keys, ds_records) -> list:
     """
 
     for digest_type in DS_DIGEST_TYPES:
-        chosen = [
-            ds for ds in ds_records if int(ds.digest_type) == int(digest_type)
-        ]
+        chosen = [ds for ds in ds_records if int(ds.digest_type) == int(digest_type)]
         if not chosen:
             continue
         found = []
@@ -944,8 +941,7 @@ def _signed_denial_records(response, qname, parent_zone, parent_keys, now):
                 other_rdata = other.to_rdata()
             except Exception:
                 continue
-            if (other_owner.canonicalize() == owner.canonicalize()
-                    and int(other_rdata.rdtype) == int(RRSIG)
+            if (other_owner.canonicalize() == owner.canonicalize() and int(other_rdata.rdtype) == int(RRSIG)
                     and int(other_rdata.type_covered) == int(rdata.rdtype)):
                 sigs.append(other_rdata)
         if not sigs:
@@ -960,21 +956,16 @@ def _signed_denial_records(response, qname, parent_zone, parent_keys, now):
     return found
 
 
-def _proved_nodata(qname, rdtype, response, parent_zone, parent_keys,
-                   now) -> bool:
-    for owner, rdata in _signed_denial_records(response, qname, parent_zone,
-                                               parent_keys, now):
+def _proved_nodata(qname, rdtype, response, parent_zone, parent_keys, now) -> bool:
+    for owner, rdata in _signed_denial_records(response, qname, parent_zone, parent_keys, now):
         types = bitmap_types(rdata.windows)
         if int(rdtype) in types:
             continue
-        if int(rdata.rdtype) == int(
-                NSEC) and owner.canonicalize() == qname.canonicalize():
+        if int(rdata.rdtype) == int(NSEC) and owner.canonicalize() == qname.canonicalize():
             return True
         if int(rdata.rdtype) == int(NSEC3):
             try:
-                label = dns.dnssec.nsec3_hash(qname, rdata.salt,
-                                              int(rdata.iterations),
-                                              int(rdata.algorithm))
+                label = dns.dnssec.nsec3_hash(qname, rdata.salt, int(rdata.iterations), int(rdata.algorithm))
             except Exception:
                 continue
             owner_label = owner.labels[0].decode("ascii")
@@ -987,8 +978,7 @@ def _proved_nxdomain(qname, response, parent_zone, parent_keys, now) -> bool:
     # A signed NSEC/NSEC3 from the parent is required. Coverage is checked for
     # NSEC; NSEC3 closest-encloser proofs accept a signed NSEC3 whose span
     # covers the name or whose hash matches an enclosing name.
-    for owner, rdata in _signed_denial_records(response, qname, parent_zone,
-                                               parent_keys, now):
+    for owner, rdata in _signed_denial_records(response, qname, parent_zone, parent_keys, now):
         if int(rdata.rdtype) == int(NSEC):
             if _nsec_covers(owner, rdata.next, qname):
                 return True

@@ -181,8 +181,11 @@ def test_broken_nsec_next_is_rejected(env):
     _rewrite_nsec(body, apex, lambda rdata: " ".join([apex, *rdata.split()[1:]]))
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
-    assert response.get_json()["error"] == "nsec_chain_broken"
-    assert "does not point" in response.get_json()["message"]
+    assert response.get_json() == {
+        "error": "nsec_chain_broken",
+        "message":
+        f"NSEC at {apex.rstrip('.')} points at {apex.rstrip('.')}, not a.b.{apex.rstrip('.')}",
+    }
     assert env.lab.calls == []
 
 
@@ -193,8 +196,10 @@ def test_wrong_nsec_bitmap_is_rejected(env):
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
     body_json = response.get_json()
-    assert body_json["error"] == "nsec_chain_broken"
-    assert "does not match" in body_json["message"]
+    assert body_json == {
+        "error": "nsec_chain_broken",
+        "message": f"NSEC type bitmap at {apex.rstrip('.')} has extra AAAA",
+    }
     assert env.lab.calls == []
 
 
@@ -205,8 +210,10 @@ def test_nsec_bitmap_without_nsec_bit_is_rejected(env):
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
     body_json = response.get_json()
-    assert body_json["error"] == "nsec_chain_broken"
-    assert "does not include NSEC" in body_json["message"]
+    assert body_json == {
+        "error": "nsec_chain_broken",
+        "message": f"NSEC type bitmap at {apex.rstrip('.')} is missing NSEC",
+    }
     assert env.lab.calls == []
 
 
@@ -216,7 +223,11 @@ def test_missing_nsec_name_is_rejected(env):
     _drop_nsec_at(body, f"www.{apex}")
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
-    assert response.get_json()["error"] == "nsec_chain_broken"
+    assert response.get_json() == {
+        "error": "nsec_chain_broken",
+        "message":
+        f"NSEC set for {apex.rstrip('.')} is missing www.{apex.rstrip('.')}",
+    }
     assert env.lab.calls == []
 
 
@@ -226,7 +237,11 @@ def test_nsec_at_an_empty_non_terminal_is_rejected(env):
     _append_signed(body, env, "NSEC", f"{apex} RRSIG NSEC", owner=f"b.{apex}")
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
-    assert response.get_json()["error"] == "nsec_chain_broken"
+    assert response.get_json() == {
+        "error": "nsec_chain_broken",
+        "message":
+        f"NSEC set for {apex.rstrip('.')} has extra b.{apex.rstrip('.')}",
+    }
     assert env.lab.calls == []
 
 
@@ -235,7 +250,11 @@ def test_mixed_nsec_and_nsec3param_is_rejected(env):
     _append_signed(body, env, "NSEC3PARAM", "1 0 0 -")
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
+    message = response.get_json()["message"]
     assert response.get_json()["error"] == "mixed_denial"
+    assert "NSEC3PARAM at user.example" in message
+    assert "user.example." not in message
+    assert message.endswith("are both present")
     assert env.lab.calls == []
 
 
@@ -246,6 +265,9 @@ def test_mixed_nsec3_and_nsec_is_rejected(env):
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
     assert response.get_json()["error"] == "mixed_denial"
+    assert "NSEC at user.example " in response.get_json()["message"]
+    assert "user.example." not in response.get_json()["message"]
+    assert "NSEC3 at" in response.get_json()["message"]
     assert env.lab.calls == []
 
 
@@ -254,7 +276,10 @@ def test_zone_with_neither_scheme_is_rejected(env):
     _drop_types(body, {"NSEC3", "NSEC3PARAM"})
     response = post(env, body)
     assert response.status_code == 422, response.get_json()
-    assert response.get_json()["error"] == "bad_nsec3param"
+    assert response.get_json() == {
+        "error": "bad_nsec3param",
+        "message": "NSEC3PARAM at user.example is missing, and the zone has no NSEC chain",
+    }
     assert env.lab.calls == []
 
 

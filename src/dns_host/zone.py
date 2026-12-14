@@ -11,6 +11,7 @@ import dns.rdatatype
 import dns.rrset
 
 from dns_host.errors import ApiError
+from dns_host.explain import name_text
 from dns_host.names import name_in_bailiwick, normalise_apex, normalise_name
 from dns_host.rrtypes import admission_block_reason, parse_type, rdata_from_text
 
@@ -20,10 +21,8 @@ RRSIG = dns.rdatatype.RRSIG
 @dataclass
 class ParsedZone:
     apex: dns.name.Name
-    rrsets: dict[tuple[dns.name.Name, int],
-                 dns.rrset.RRset] = field(default_factory=dict)
-    sigs: dict[tuple[dns.name.Name, int],
-               dns.rrset.RRset] = field(default_factory=dict)
+    rrsets: dict[tuple[dns.name.Name, int], dns.rrset.RRset] = field(default_factory=dict)
+    sigs: dict[tuple[dns.name.Name, int], dns.rrset.RRset] = field(default_factory=dict)
 
     def get(self, rdtype, name=None):
         owner = self.apex if name is None else name
@@ -98,9 +97,7 @@ def _add_group(grouped: dict, rrset: dns.rrset.RRset) -> None:
     type_text = dns.rdatatype.to_text(rrset.rdtype)
     map_key = _group_key(rrset)
     bucket = grouped.get(map_key)
-    wires = [
-        base64.b64encode(rdata.to_wire()).decode("ascii") for rdata in rrset
-    ]
+    wires = [base64.b64encode(rdata.to_wire()).decode("ascii") for rdata in rrset]
     if bucket is None:
         grouped[map_key] = {
             "name": rrset.name.to_text(),
@@ -110,13 +107,12 @@ def _add_group(grouped: dict, rrset: dns.rrset.RRset) -> None:
         }
         return
     if int(bucket["ttl"]) != int(rrset.ttl):
-        raise ValueError(
-            f"{rrset.name.to_text()} {type_text} has more than one TTL")
+        raise ValueError(f"{name_text(rrset.name)} {type_text} has TTL {int(bucket['ttl'])} "
+                         f"and TTL {int(rrset.ttl)}")
     bucket["wire"].extend(wires)
 
 
-def _store_sigs(parsed: ParsedZone, name: dns.name.Name, ttl: int,
-                rdatas: list) -> None:
+def _store_sigs(parsed: ParsedZone, name: dns.name.Name, ttl: int, rdatas: list) -> None:
     """Keep one signature RRset per covered type, each with its own TTL.
 
     A rollover may add another signature for the same covered type. Those
@@ -137,10 +133,10 @@ def _store_sigs(parsed: ParsedZone, name: dns.name.Name, ttl: int,
             raise ApiError(
                 422,
                 "duplicate_rrset",
-                f"RRSIG covering {covered_name} at {name} has more than one TTL",
+                f"RRSIG covering {covered_name} at {name_text(name)} has TTL "
+                f"{int(existing.ttl)} and TTL {int(ttl)}",
             )
-        parsed.sigs[sig_key] = dns.rrset.from_rdata(name, ttl, *list(existing),
-                                                    *group)
+        parsed.sigs[sig_key] = dns.rrset.from_rdata(name, ttl, *list(existing), *group)
 
 
 def document_to_zone(apex: dns.name.Name, document: dict) -> ParsedZone:
@@ -152,14 +148,11 @@ def document_to_zone(apex: dns.name.Name, document: dict) -> ParsedZone:
         rdatas = []
         for encoded in item["wire"]:
             wire = base64.b64decode(encoded)
-            rdatas.append(
-                dns.rdata.from_wire(dns.rdataclass.IN, rdtype, wire, 0,
-                                    len(wire)))
+            rdatas.append(dns.rdata.from_wire(dns.rdataclass.IN, rdtype, wire, 0, len(wire)))
         if rdtype == RRSIG:
             _store_sigs(parsed, name, ttl, rdatas)
         else:
-            parsed.rrsets[(name, int(rdtype))] = dns.rrset.from_rdata(
-                name, ttl, *rdatas)
+            parsed.rrsets[(name, int(rdtype))] = dns.rrset.from_rdata(name, ttl, *rdatas)
     return parsed
 
 
@@ -220,32 +213,42 @@ def submitted_record_count(body: object) -> int | None:
 
 def parse_upload(body: dict, url_apex: dns.name.Name) -> ParsedZone:
     if not isinstance(body, dict):
-        raise ApiError(400, "bad_request", "JSON body must be an object")
-    if body.get("kind") != "dnsauth#signedZone":
-        raise ApiError(400, "bad_request", 'kind must be "dnsauth#signedZone"')
-    if "apex" not in body or "rrsets" not in body:
+        raise ApiError(400, "bad_request", f"body must be a JSON object, not {type(body).__name__}")
+    kind = body.get("kind")
+    if kind != "dnsauth#signedZone":
+        if kind is None:
+            raise ApiError(400, "bad_request", 'kind is missing; it must be "dnsauth#signedZone"')
+        raise ApiError(400, "bad_request", f"kind {kind!r} must be \"dnsauth#signedZone\"")
+    missing = [name for name in ("apex", "rrsets") if name not in body]
+    if missing:
+        if len(missing) == 1:
+            raise ApiError(400, "bad_request", f"{missing[0]} is required")
         raise ApiError(400, "bad_request", "apex and rrsets are required")
     apex = normalise_apex(body["apex"])
     if apex != url_apex:
-        raise ApiError(400, "bad_request",
-                       "JSON apex does not match the URL apex")
+        raise ApiError(
+            400,
+            "bad_request",
+            f"apex {name_text(body['apex'])} does not match the URL apex {name_text(url_apex)}",
+        )
     rrsets = body["rrsets"]
     if not isinstance(rrsets, list):
-        raise ApiError(400, "bad_request", "rrsets must be an array")
+        raise ApiError(400, "bad_request", f"rrsets must be an array, not {type(rrsets).__name__}")
     parsed = ParsedZone(apex=apex)
     seen: set[tuple[dns.name.Name, int]] = set()
     for index, item in enumerate(rrsets):
         if not isinstance(item, dict):
-            raise ApiError(400, "bad_request",
-                           f"rrsets[{index}] must be an object")
-        if item.get("kind") != "dns#resourceRecordSet":
-            raise ApiError(
-                400, "bad_request",
-                f"rrsets[{index}].kind must be dns#resourceRecordSet")
+            raise ApiError(400, "bad_request", f"rrsets[{index}] must be an object, not {type(item).__name__}")
+        item_kind = item.get("kind")
+        if item_kind != "dns#resourceRecordSet":
+            if item_kind is None:
+                raise ApiError(400, "bad_request", f"rrsets[{index}].kind is missing; it must be "
+                               "\"dns#resourceRecordSet\"")
+            raise ApiError(400, "bad_request", f"rrsets[{index}].kind {item_kind!r} must be "
+                           "\"dns#resourceRecordSet\"")
         for field_name in ("name", "type", "ttl", "rrdatas"):
             if field_name not in item:
-                raise ApiError(400, "bad_request",
-                               f"rrsets[{index}] missing {field_name}")
+                raise ApiError(400, "bad_request", f"rrsets[{index}] is missing {field_name}")
         try:
             owner = normalise_name(item["name"], what=f"rrsets[{index}].name")
         except ApiError:
@@ -254,56 +257,71 @@ def parse_upload(body: dict, url_apex: dns.name.Name) -> ParsedZone:
             raise ApiError(
                 422,
                 "name_out_of_bailiwick",
-                f"{owner} is not at or below {apex}",
+                f"{name_text(owner)} is not at or below apex {name_text(apex)}",
             )
         try:
             rdtype = parse_type(str(item["type"]))
         except Exception as exc:
-            raise ApiError(400, "bad_request",
-                           f"rrsets[{index}].type is not a DNS type") from exc
-        blocked = admission_block_reason(rdtype)
+            raise ApiError(
+                400,
+                "bad_request",
+                f"rrsets[{index}].type {item['type']!r} is not a DNS type",
+            ) from exc
+        blocked = admission_block_reason(rdtype, owner)
         if blocked is not None:
             raise ApiError(422, "type_not_allowed", blocked)
-        if not isinstance(item["ttl"], int) or isinstance(
-                item["ttl"], bool) or item["ttl"] < 0:
+        if not isinstance(item["ttl"], int) or isinstance(item["ttl"], bool) or item["ttl"] < 0:
             raise ApiError(
-                400, "bad_request",
-                f"rrsets[{index}].ttl must be a non-negative integer")
+                400,
+                "bad_request",
+                f"rrsets[{index}].ttl {item['ttl']!r} must be a non-negative integer",
+            )
         datas = item["rrdatas"]
-        if not isinstance(datas, list) or not datas:
+        if not isinstance(datas, list):
             raise ApiError(
-                400, "bad_request",
-                f"rrsets[{index}].rrdatas must be a non-empty array")
+                400,
+                "bad_request",
+                f"rrsets[{index}].rrdatas must be an array, not {type(datas).__name__}",
+            )
+        if not datas:
+            raise ApiError(400, "bad_request", f"rrsets[{index}].rrdatas must be a non-empty array")
         key = (owner, int(rdtype))
         # RRSIG is one RRset per covered type, and a rollover may repeat that
         # covered type. The signature path merges matching TTLs itself.
         if rdtype != RRSIG:
             if key in seen:
                 raise ApiError(
-                    422, "duplicate_rrset",
-                    f"duplicate RRset {owner} {dns.rdatatype.to_text(rdtype)}")
+                    422,
+                    "duplicate_rrset",
+                    f"duplicate {dns.rdatatype.to_text(rdtype)} RRset at {name_text(owner)}",
+                )
             seen.add(key)
         rdatas = []
         texts = set()
         for data in datas:
             if not isinstance(data, str) or not data.strip():
-                raise ApiError(400, "bad_request",
-                               f"rrsets[{index}].rrdatas must be strings")
+                raise ApiError(400, "bad_request", f"rrsets[{index}].rrdatas must be strings")
             if data in texts:
-                raise ApiError(400, "bad_request",
-                               f"rrsets[{index}] contains duplicate rdata")
+                shown = data if len(data) <= 80 else data[:77] + "..."
+                raise ApiError(
+                    400,
+                    "bad_request",
+                    f"rrsets[{index}] {dns.rdatatype.to_text(rdtype)} "
+                    f"contains duplicate rdata {shown!r}",
+                )
             texts.add(data)
             try:
                 rdatas.append(rdata_from_text(rdtype, data, origin=apex))
             except Exception as exc:
+                shown = data if len(data) <= 80 else data[:77] + "..."
                 raise ApiError(
                     400,
                     "bad_request",
-                    f"rrsets[{index}] {dns.rdatatype.to_text(rdtype)} rdata did not parse: {exc}",
+                    f"rrsets[{index}] {dns.rdatatype.to_text(rdtype)} rdata "
+                    f"{shown!r} did not parse: {exc}",
                 ) from exc
         if rdtype == RRSIG:
             _store_sigs(parsed, owner, int(item["ttl"]), rdatas)
         else:
-            parsed.rrsets[key] = dns.rrset.from_rdata(owner, int(item["ttl"]),
-                                                      *rdatas)
+            parsed.rrsets[key] = dns.rrset.from_rdata(owner, int(item["ttl"]), *rdatas)
     return parsed

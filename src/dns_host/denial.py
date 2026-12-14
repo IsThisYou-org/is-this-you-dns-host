@@ -17,6 +17,8 @@ import dns.rdatatype
 import dns.dnssec
 
 from dns_host.errors import ApiError
+from dns_host.explain import join_names, name_text, set_difference
+from dns_host.rrtypes import type_name
 
 NSEC3 = dns.rdatatype.NSEC3
 NSEC = dns.rdatatype.NSEC
@@ -99,68 +101,101 @@ def canonical_order(names) -> list[dns.name.Name]:
     return sorted(names, key=lambda name: tuple(reversed(name.canonicalize().labels)))
 
 
+def _salt_text(salt: bytes) -> str:
+    if not salt:
+        return "empty"
+    return salt.hex()
+
+
+def _param_problems(record) -> list[str]:
+    problems = []
+    if int(record.algorithm) != 1:
+        problems.append(f"algorithm {int(record.algorithm)} is not 1")
+    if int(record.flags) != 0:
+        problems.append(f"flags {int(record.flags)} is not 0 (Opt-Out must be off)")
+    if int(record.iterations) != 0:
+        problems.append(f"iterations {int(record.iterations)} is not 0")
+    if record.salt != b"":
+        problems.append(f"salt {_salt_text(record.salt)} is not empty")
+    return problems
+
+
+def _type_difference(actual: set[int], expected: set[int]) -> str:
+    missing = [type_name(item) for item in expected - actual]
+    extra = [type_name(item) for item in actual - expected]
+    return set_difference(missing, extra)
+
+
 def check_nsec3(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]], nsec3_rrsets, param) -> None:
+    apex_text = name_text(apex)
     if param is None:
-        raise _fail("bad_nsec3param", "NSEC3 zone is missing NSEC3PARAM")
+        raise _fail("bad_nsec3param", f"NSEC3PARAM at {apex_text} is missing")
     if len(param) != 1:
-        raise _fail("bad_nsec3param", "zone must contain exactly one NSEC3PARAM")
-    nsec3param = list(param)[0]
-    if (
-        int(nsec3param.algorithm) != 1
-        or int(nsec3param.flags) != 0
-        or int(nsec3param.iterations) != 0
-        or nsec3param.salt != b""
-    ):
         raise _fail(
             "bad_nsec3param",
-            "NSEC3PARAM must be algorithm 1, flags 0 (Opt-Out off), iterations 0, empty salt (RFC 9276)",
+            f"NSEC3PARAM at {apex_text} has {len(param)} records; exactly one is required",
         )
+    nsec3param = list(param)[0]
+    problems = _param_problems(nsec3param)
+    if problems:
+        raise _fail("bad_nsec3param", f"NSEC3PARAM at {apex_text} " + "; ".join(problems))
     covered = zone_names_and_ents(set(owners_types), apex)
     by_hash: dict[str, object] = {}
     for rrset in nsec3_rrsets:
+        shown = name_text(rrset.name)
         if rrset.name.parent() != apex or len(rrset.name) != len(apex) + 1:
-            raise _fail("nsec3_chain_broken", f"NSEC3 {rrset.name} is not a single label under the apex")
+            raise _fail("nsec3_chain_broken", f"NSEC3 {shown} is not a single label under {apex_text}")
         if len(rrset) != 1:
-            raise _fail("nsec3_chain_broken", f"NSEC3 {rrset.name} must contain one record")
-        record = list(rrset)[0]
-        if (
-            int(record.algorithm) != 1
-            or int(record.flags) != 0
-            or int(record.iterations) != 0
-            or record.salt != b""
-        ):
             raise _fail(
                 "nsec3_chain_broken",
-                f"NSEC3 {rrset.name} must use iterations 0, empty salt and Opt-Out off",
+                f"NSEC3 {shown} has {len(rrset)} records; exactly one is required",
             )
+        record = list(rrset)[0]
+        problems = _param_problems(record)
+        if problems:
+            raise _fail("nsec3_chain_broken", f"NSEC3 {shown} " + "; ".join(problems))
         label = rrset.name.labels[0].decode("ascii").upper()
         if label in by_hash:
-            raise _fail("nsec3_chain_broken", f"duplicate NSEC3 hash {label}")
+            raise _fail("nsec3_chain_broken", f"duplicate NSEC3 hash {label} under {apex_text}")
         by_hash[label] = record
 
     expected_hashes: dict[str, dns.name.Name] = {}
     for name in covered:
         label = hash_label(name, b"", 0, 1)
         if label in expected_hashes:
-            raise _fail("nsec3_chain_broken", f"NSEC3 hash collision for {name}")
+            other = expected_hashes[label]
+            raise _fail(
+                "nsec3_chain_broken",
+                f"NSEC3 hash {label} collides for {name_text(other)} and {name_text(name)}",
+            )
         expected_hashes[label] = name
     if set(expected_hashes) != set(by_hash):
-        missing = set(expected_hashes) - set(by_hash)
-        extra = set(by_hash) - set(expected_hashes)
-        raise _fail(
-            "nsec3_chain_broken",
-            f"NSEC3 set does not match the zone ({len(missing)} missing, {len(extra)} extra)",
-        )
+        missing = [expected_hashes[label] for label in set(expected_hashes) - set(by_hash)]
+        extra = sorted(set(by_hash) - set(expected_hashes))
+        parts = []
+        if missing:
+            parts.append("is missing " + join_names(missing))
+        if extra:
+            parts.append("has extra hash " + ", ".join(extra))
+        raise _fail("nsec3_chain_broken", f"NSEC3 set for {apex_text} " + " and ".join(parts))
     for label, name in expected_hashes.items():
         record = by_hash[label]
         present = owners_types.get(name, set())
-        if bitmap_types(record.windows) != expected_types(present):
-            raise _fail("nsec3_chain_broken", f"NSEC3 type bitmap for {name} does not match the RRsets")
+        actual = bitmap_types(record.windows)
+        expected = expected_types(present)
+        if actual != expected:
+            raise _fail(
+                "nsec3_chain_broken",
+                f"NSEC3 type bitmap for {name_text(name)} {_type_difference(actual, expected)}",
+            )
         nxt = record._next_text().rstrip("=").upper()
         if nxt not in by_hash:
-            raise _fail("nsec3_chain_broken", f"NSEC3 next hash {nxt} is not in the chain")
+            raise _fail(
+                "nsec3_chain_broken",
+                f"NSEC3 at {name_text(name)} next hash {nxt} is not in the chain",
+            )
     if not by_hash:
-        raise _fail("nsec3_chain_broken", "NSEC3 chain is empty")
+        raise _fail("nsec3_chain_broken", f"NSEC3 chain for {apex_text} is empty")
     start = next(iter(by_hash))
     seen: set[str] = set()
     current = start
@@ -168,39 +203,59 @@ def check_nsec3(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]]
         seen.add(current)
         current = by_hash[current]._next_text().rstrip("=").upper()
     if seen != set(by_hash) or current != start:
-        raise _fail("nsec3_chain_broken", "NSEC3 records do not form a single closed chain")
+        raise _fail(
+            "nsec3_chain_broken",
+            f"NSEC3 chain for {apex_text} is not a single closed chain; "
+            f"it visits {len(seen)} of {len(by_hash)} hashes and returns to {current}, not {start}",
+        )
 
 
 def check_nsec(apex: dns.name.Name, owners_types: dict[dns.name.Name, set[int]], nsec_by_name) -> None:
+    apex_text = name_text(apex)
     covered = nsec_covered_names(set(owners_types), apex)
     if set(nsec_by_name) != covered:
         missing = covered - set(nsec_by_name)
         extra = set(nsec_by_name) - covered
         raise _fail(
             "nsec_chain_broken",
-            f"NSEC set does not match the owner names ({len(missing)} missing, {len(extra)} extra)",
+            f"NSEC set for {apex_text} {set_difference(missing, extra)}",
         )
     names = canonical_order(covered)
     if not names:
-        raise _fail("nsec_chain_broken", "NSEC chain is empty")
+        raise _fail("nsec_chain_broken", f"NSEC chain for {apex_text} is empty")
     for index, name in enumerate(names):
         record = nsec_by_name[name]
+        shown = name_text(name)
         if len(record) != 1:
-            raise _fail("nsec_chain_broken", f"NSEC at {name} must contain one record")
+            raise _fail(
+                "nsec_chain_broken",
+                f"NSEC at {shown} has {len(record)} records; exactly one is required",
+            )
         nsec = list(record)[0]
         nxt = names[(index + 1) % len(names)]
         if nsec.next.canonicalize() != nxt.canonicalize():
+            actual = name_text(nsec.next)
             if nxt.canonicalize() == apex.canonicalize():
-                raise _fail("nsec_chain_broken", f"NSEC at {name} does not point back at the apex")
-            raise _fail("nsec_chain_broken", f"NSEC at {name} does not point at the next owner name")
+                raise _fail(
+                    "nsec_chain_broken",
+                    f"NSEC at {shown} points at {actual}, not the apex {apex_text}",
+                )
+            raise _fail(
+                "nsec_chain_broken",
+                f"NSEC at {shown} points at {actual}, not {name_text(nxt)}",
+            )
         present = owners_types.get(name, set())
-        actual = bitmap_types(nsec.windows)
+        actual_types = bitmap_types(nsec.windows)
         expected = expected_nsec_types(present)
-        if actual != expected:
-            if int(NSEC) not in actual:
-                raise _fail("nsec_chain_broken", f"NSEC type bitmap at {name} does not include NSEC")
-            raise _fail("nsec_chain_broken", f"NSEC type bitmap at {name} does not match the RRsets")
+        if actual_types != expected:
+            raise _fail(
+                "nsec_chain_broken",
+                f"NSEC type bitmap at {shown} {_type_difference(actual_types, expected)}",
+            )
     # Each record points at the next name in canonical order, and the last
     # points at the first. That is one closed cycle. The apex sorts first.
     if names[0].canonicalize() != apex.canonicalize():
-        raise _fail("nsec_chain_broken", "NSEC chain does not start at the apex")
+        raise _fail(
+            "nsec_chain_broken",
+            f"NSEC chain for {apex_text} starts at {name_text(names[0])}, not the apex",
+        )

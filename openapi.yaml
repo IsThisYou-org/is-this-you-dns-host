@@ -22,16 +22,16 @@ info:
     | `http://<host>:9100/metrics` | nginx, all interfaces, port 9100 | `GET /metrics` only, proxied to `/int/metrics`. Compose does not publish this port. |
     | `http://127.0.0.1:8000/...` | gunicorn | The paths registered in `src/dns_host/app.py`. Not published. |
 
-    Port 80's `/int/` response is exactly `{"error":"not_found","message":"not found"}`
+    Port 80's `/int/` response is `{"error":"not_found","message":"path $uri was not found"}`, with `$uri` replaced by the request path.
     with `Content-Type: application/json`. That server also turns a body larger
     than `max_body_bytes` into HTTP 413 and the same JSON shape with
-    `error` `payload_too_large` and message `request body exceeds configured limit`.
+    `error` `payload_too_large` and message `request body exceeds max_body_bytes {limit}`.
     The loopback listener sets the same body limit and does not install that JSON
     error page, so an oversized body there is nginx's default 413 page. The metrics
     listener does not install it either.
 
     A path gunicorn does not register is HTTP 404, body
-    `{"error":"not_found","message":"not found"}`. `GET /v1/config` and
+    `{"error":"not_found","message":"path {path} was not found"}`. `GET /v1/config` and
     `GET /ext/metrics` are examples. `GET /` exists only on gunicorn; port 80 has
     no location for it.
 
@@ -368,39 +368,39 @@ paths:
            `domain_not_allowed`. The body is not read. No rate-limit token is
            spent. No DNS lookup is made.
         2. Body length against `max_body_bytes` (1 MiB). HTTP 413
-           `payload_too_large`, message `request body exceeds configured limit`.
+           `payload_too_large`, message `request body of {length} bytes exceeds max_body_bytes {limit}` when the length is known, otherwise `request body exceeds max_body_bytes {limit}`. nginx on port 80 uses the second form and includes the configured limit.
            On port 80, nginx returns this JSON itself. This does not spend the
            per-IP upload budget.
         3. Per-source-IP uploads, `rate_limit_requests` per
            `rate_limit_window_seconds` (30 per 60 seconds). HTTP 429
-           `rate_limited`, message `upload rate limit exceeded`. The address
+           `rate_limited`, message `upload rate limit exceeded ({limit} per {window} seconds)`. The address
            is the `X-Real-IP` header when the immediate peer is loopback and
            the header is non-empty, otherwise the peer address. The application
            does not read `X-Forwarded-For`. nginx overwrites `X-Real-IP`.
         4. `Content-Type` must start with `application/json`, or HTTP 400
-           `bad_request`, message `Content-Type must be application/json`.
+           `bad_request`. A missing header is `Content-Type is missing; it must be application/json`. Any other value is `Content-Type {value} must be application/json`.
            The per-IP budget has already been spent.
         5. Normalise the URL apex. An illegal name is HTTP 422 `bad_label`.
            The URL value is always a string. A JSON `apex` that is not a
-           string is HTTP 400 `bad_request`, message `apex must be a string`.
+           string is HTTP 400 `bad_request`, message `apex must be a string, not {type}`.
         6. The body must be UTF-8 JSON, or HTTP 400 `bad_request`, message
-           `body is not JSON`.
+           `body is not JSON: {detail}`, or `body is not UTF-8 JSON` when the bytes are not UTF-8.
         7. Count data records: each `rrdatas` entry whose type is not `RRSIG`,
            `NSEC`, or `NSEC3`. `DNSKEY` counts, and so does `NSEC3PARAM`. A
            type that is not a mnemonic or a decimal type code counts. More
            than `max_records` is HTTP 413 `zone_too_big`. The message is
-           `zone is too big: {count} records exceeds max_records={max_records}`.
+           `zone is too big: {count} data records exceeds max_records {max_records}`.
            The zone is not parsed and no parent lookup is made. This does not
            spend the per-zone budget. A body that is not a zone object is not
            counted here.
         8. Per-zone submissions, `zone_update_limit` per
            `zone_update_window_seconds` (10 per 600 seconds), keyed by the
            normalised URL apex. HTTP 429 `rate_limited`, message
-           `zone update rate limit exceeded`. Spent even when parsing later
+           `zone update rate limit exceeded for {apex} ({limit} per {window} seconds)`. Spent even when parsing later
            fails.
         9. Parse the document, then the offline checks. No parent lookup yet.
            HTTP 400 `bad_request` for a structural problem, including the
-           message `the catalog zone name cannot be uploaded`. HTTP 409
+           message `apex {name} is the catalog zone and cannot be uploaded`. HTTP 409
            `serial_not_increased` when the SOA serial is not greater than the
            catalog serial. HTTP 413 `payload_too_large` when the parsed zone
            exceeds `max_rrsets` (2000) or `max_names` (1000), or one rdata
@@ -419,16 +419,16 @@ paths:
             The lifetime is `negative_cache_ttl_seconds` (60).
         11. Per-IP parent lookups, `parent_query_budget` per
             `parent_query_window_seconds` (15 per 60 seconds). HTTP 429
-            `rate_limited`, message `parent lookup budget exceeded`. A bucket
+            `rate_limited`, message `parent lookup budget exceeded ({budget} per {window} seconds)`. A bucket
             that is already full is rejected before a token is taken. The
             token is taken only when a lookup is about to be sent.
         12. Parent walk, then `parent_submit_limit` per
             `parent_submit_window_seconds` (30 per 60 seconds). HTTP 429
-            `rate_limited`, message `parent zone submission rate limit exceeded`.
+            `rate_limited`, message `parent zone submission rate limit exceeded for {parent} ({limit} per {window} seconds)`.
             Then `apexes_per_parent_per_day` (default 0, disabled). When it is
             enabled, a new apex for that parent beyond the cap is HTTP 429
             `rate_limited`, message
-            `distinct apex cap for this parent has been reached today`.
+            `distinct apex cap for parent {parent} has been reached today ({cap} per day)`.
             An apex already counted for that parent today does not take
             another slot. These two run after the parent name is known and
             before the DS comparison and before signature verification.
@@ -540,18 +540,18 @@ paths:
                 serial: 1731000000
         "400":
           description: |
-            `bad_request`. Fixed messages include `Content-Type must be application/json`,
-            `body is not JSON`, `JSON body must be an object`,
-            `kind must be "dnsauth#signedZone"`, `apex and rrsets are required`,
-            `rrsets must be an array`, and `the catalog zone name cannot be uploaded`.
-            Other messages name the field that failed.
+            `bad_request`. Messages name the field. Examples: `Content-Type 'text/plain' must be application/json`,
+            `body is not JSON: Expecting value at line 1 column 1`,
+            `body must be a JSON object, not list`,
+            `kind 'other' must be "dnsauth#signedZone"`, `apex and rrsets are required`,
+            `rrsets must be an array, not dict`, and `apex catalog.example.net. is the catalog zone and cannot be uploaded`.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/BadRequest"
               example:
                 error: bad_request
-                message: Content-Type must be application/json
+                message: Content-Type 'text/plain' must be application/json
         "403":
           description: |
             `domain_not_allowed`, `parent_ns_incomplete`, `parent_ds_missing`,
@@ -571,7 +571,7 @@ paths:
                   summary: Parent has no DS for this apex
                   value:
                     error: parent_ds_missing
-                    message: parent has no DS for this apex
+                    message: parent DS for user.example (answered by ns1.example) is missing
         "409":
           description: SOA serial is not greater than the catalog serial. `serial_not_increased`.
           content:
@@ -580,11 +580,11 @@ paths:
                 $ref: "#/components/schemas/Conflict"
               example:
                 error: serial_not_increased
-                message: SOA serial 1731000000 is not greater than the stored serial 1731000000
+                message: SOA serial 1731000000 at user.example is not greater than the stored serial 1731000000
         "413":
           description: |
             `payload_too_large` when the raw body exceeds `max_body_bytes`
-            (message `request body exceeds configured limit`), or when a parsed
+            (message `request body of {length} bytes exceeds max_body_bytes {limit}`), or when a parsed
             zone exceeds `max_rrsets`, `max_names`, or `max_rdata_bytes`.
             `zone_too_big` when the data-record count exceeds `max_records`.
             That message starts `zone is too big:`.
@@ -597,12 +597,12 @@ paths:
                   summary: Raw body over max_body_bytes
                   value:
                     error: payload_too_large
-                    message: request body exceeds configured limit
+                    message: request body of 1048577 bytes exceeds max_body_bytes 1048576
                 records:
                   summary: Too many data records
                   value:
                     error: zone_too_big
-                    message: "zone is too big: 101 records exceeds max_records=100"
+                    message: "zone is too big: 101 data records exceeds max_records 100"
         "422":
           description: Offline validation failed, or the signature check failed. The `error` value is one of the 422 codes in the table above. The message names the failing record.
           content:
@@ -613,18 +613,20 @@ paths:
                 glue:
                   value:
                     error: glue_missing
-                    message: in-bailiwick NS ns1.user.example. has no A or AAAA in the zone
+                    message: in-bailiwick NS ns1.user.example for user.example has no A or AAAA in the zone
                 nsec:
                   summary: An NSEC next name that breaks the chain is refused before any parent lookup
                   value:
                     error: nsec_chain_broken
-                    message: NSEC at user.example. does not point at the next owner name
+                    message: NSEC at user.example points at user.example, not www.user.example
         "429":
           description: |
-            `rate_limited`. The message is one of `upload rate limit exceeded`,
-            `zone update rate limit exceeded`, `parent lookup budget exceeded`,
-            `parent zone submission rate limit exceeded`, or
-            `distinct apex cap for this parent has been reached today`.
+            `rate_limited`. The message names the limit and the allowance, for example
+            `upload rate limit exceeded (30 per 60 seconds)`,
+            `zone update rate limit exceeded for user.example (10 per 600 seconds)`,
+            `parent lookup budget exceeded (15 per 60 seconds)`,
+            `parent zone submission rate limit exceeded for example (30 per 60 seconds)`,
+            or `distinct apex cap for parent example has been reached today (1 per day)`.
             No `Retry-After` header is set.
           content:
             application/json:
@@ -634,23 +636,23 @@ paths:
                 ip:
                   value:
                     error: rate_limited
-                    message: upload rate limit exceeded
+                    message: upload rate limit exceeded (30 per 60 seconds)
                 zone:
                   value:
                     error: rate_limited
-                    message: zone update rate limit exceeded
+                    message: zone update rate limit exceeded for user.example (10 per 600 seconds)
                 parent_lookup:
                   value:
                     error: rate_limited
-                    message: parent lookup budget exceeded
+                    message: parent lookup budget exceeded (15 per 60 seconds)
                 parent_zone:
                   value:
                     error: rate_limited
-                    message: parent zone submission rate limit exceeded
+                    message: parent zone submission rate limit exceeded for example (30 per 60 seconds)
                 daily:
                   value:
                     error: rate_limited
-                    message: distinct apex cap for this parent has been reached today
+                    message: distinct apex cap for parent example has been reached today (1 per day)
         "503":
           description: |
             `parent_lookup_unavailable`. The resolver could not be used, or the
@@ -665,7 +667,7 @@ paths:
                 $ref: "#/components/schemas/Unavailable"
               example:
                 error: parent_lookup_unavailable
-                message: "parent nameservers unreachable for user.example.: no response"
+                message: "parent nameservers unreachable for user.example: no response"
 
   /v1/zones/{apex}:
     post:
@@ -781,7 +783,7 @@ paths:
         "413":
           description: |
             On gunicorn, the raw body exceeds `max_body_bytes`. Message is
-            `request body exceeds configured limit`. Via nginx on port 8081
+            `request body of {length} bytes exceeds max_body_bytes {limit}`. Via nginx on port 8081
             the same limit is enforced by nginx's default 413 page instead.
           content:
             application/json:
@@ -789,7 +791,7 @@ paths:
                 $ref: "#/components/schemas/BodyTooLarge"
               example:
                 error: payload_too_large
-                message: request body exceeds configured limit
+                message: request body of 1048577 bytes exceeds max_body_bytes 1048576
 
   /api/zones/drop:
     servers:
@@ -816,7 +818,7 @@ paths:
         this as `POST /api/zones/parent-state` on `127.0.0.1:8081` only.
 
         `apex` must be truthy or the response is HTTP 400 `bad_request`,
-        message `apex is required`. It is stored with `str()` and is not
+        message `apex is missing`. It is stored with `str()` and is not
         normalised. `ok` is Python truthiness: omitted, null, false, 0, and
         `""` are false; any other JSON value is true. `drift_since` omitted
         or null is stored as null. Any other value is passed to `int()`
@@ -848,14 +850,14 @@ paths:
               example:
                 ok: true
         "400":
-          description: "`apex` is missing or falsy. Message is `apex is required`."
+          description: "`apex` is missing or falsy. Message is `apex is missing`."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/BadRequest"
               example:
                 error: bad_request
-                message: apex is required
+                message: apex is missing
         "413":
           description: |
             On gunicorn, the raw body exceeds `max_body_bytes`. Via nginx on
@@ -866,7 +868,7 @@ paths:
                 $ref: "#/components/schemas/BodyTooLarge"
               example:
                 error: payload_too_large
-                message: request body exceeds configured limit
+                message: request body of 1048577 bytes exceeds max_body_bytes 1048576
 
   /api/zones/parent-state:
     servers:
@@ -977,7 +979,11 @@ components:
             error:
               const: payload_too_large
             message:
-              const: request body exceeds configured limit
+              type: string
+              description: |
+                `request body of {length} bytes exceeds max_body_bytes {limit}`
+                when the length is known, otherwise
+                `request body exceeds max_body_bytes {limit}`.
     PayloadProblem:
       allOf:
         - $ref: "#/components/schemas/Error"
@@ -995,12 +1001,13 @@ components:
               const: rate_limited
             message:
               type: string
-              enum:
-                - upload rate limit exceeded
-                - zone update rate limit exceeded
-                - parent lookup budget exceeded
-                - parent zone submission rate limit exceeded
-                - distinct apex cap for this parent has been reached today
+              description: |
+                Names the limit and the allowance. One of
+                `upload rate limit exceeded ({n} per {window} seconds)`,
+                `zone update rate limit exceeded for {apex} ({n} per {window} seconds)`,
+                `parent lookup budget exceeded ({n} per {window} seconds)`,
+                `parent zone submission rate limit exceeded for {parent} ({n} per {window} seconds)`,
+                or `distinct apex cap for parent {parent} has been reached today ({cap} per day)`.
     Conflict:
       allOf:
         - $ref: "#/components/schemas/Error"

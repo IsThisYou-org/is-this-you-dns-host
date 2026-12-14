@@ -96,7 +96,8 @@ def test_catalog_zone_is_refused(tmp_path, monkeypatch, capsys):
                       apply=controller.run_once)
     out = capsys.readouterr().out
     assert code == 1
-    assert "refusing to drop the catalog zone catalog.svc.test." in out
+    assert "refusing to drop the catalog zone catalog.svc.test" in out
+    assert "catalog.svc.test." not in out
     assert "dropped" not in out
     assert store.get_zone("user.example.") is not None
     catalog.load()

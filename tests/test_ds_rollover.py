@@ -166,7 +166,8 @@ def test_no_match_is_rejected_with_key_tags(env):
     assert body["error"] == "parent_ds_mismatch"
     message = body["message"]
     assert message.startswith(
-        "parent DS does not match a KSK in the uploaded zone")
+        "parent DS for user.example (answered by ns1.example, ns2.example) "
+        "does not match a KSK in the uploaded zone")
     assert f"{_tag(gone1)} (alg 13, digest 2)" in message
     assert f"{_tag(gone2)} (alg 13, digest 2)" in message
     assert f"zone KSK: {_tag(lab.child_ksk)} (alg 13)" in message

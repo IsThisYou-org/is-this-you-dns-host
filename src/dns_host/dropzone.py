@@ -15,6 +15,7 @@ from pathlib import Path
 from dns_host.catalogfile import Catalog
 from dns_host.config import data_dir
 from dns_host.errors import ApiError
+from dns_host.explain import name_text
 from dns_host.names import normalise_apex
 from dns_host.spool import encode_drop, submit
 
@@ -89,7 +90,7 @@ def _parse_names(settings, names: list[str]) -> tuple[list[str], list[str]]:
             errors.append(f"invalid name {raw!r}: {exc.message}")
             continue
         if catalog is not None and name == catalog:
-            errors.append(f"refusing to drop the catalog zone {name.to_text()}")
+            errors.append(f"refusing to drop the catalog zone {name_text(name)}")
             continue
         apex = name.to_text()
         if apex in seen:

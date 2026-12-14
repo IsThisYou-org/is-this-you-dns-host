@@ -331,9 +331,9 @@ def test_tld_missing_is_the_exception_type_not_the_message():
 def test_icann_ds_nxdomain_starts_the_handshake_walk(env, syslog_lines):
     """DS NXDOMAIN at the ICANN root starts the Handshake walk.
 
-    The NS answer is NOERROR with no delegation, so the ICANN error is
-    ``parent served no delegation`` and does not say the name does not
-    exist. The DS status alone selects the no-server Handshake read.
+    The NS answer is NOERROR with no delegation, so the ICANN error says
+    the parent NS is missing and does not say the name does not exist.
+    The DS status alone selects the no-server Handshake read.
     """
 
     set_log_level("info")
@@ -419,7 +419,8 @@ def test_icann_ds_nxdomain_starts_the_handshake_walk(env, syslog_lines):
     assert [call["type"] for call in plain] == ["DS", "NS"]
     logged = [line for line in syslog_lines if "handshake fallback" in line]
     assert logged
-    assert "parent served no delegation" in logged[0]
+    assert "parent NS for hnstld " in logged[0]
+    assert "is missing" in logged[0]
     assert "does not exist" not in logged[0]
 
 
@@ -469,7 +470,9 @@ def test_handshake_nxdomain_keeps_the_icann_error(env, syslog_lines):
     with pytest.raises(TldMissingAtRoot) as raised:
         authenticate_parent(api, env.settings, apex)
     assert raised.value.error == "parent_ds_missing"
-    assert raised.value.message == "hnstld. does not exist under ."
+    assert raised.value.message == (
+        "hnstld does not exist under the root "
+        "(answered by a.root-servers.net, b.root-servers.net)")
     logged = [line for line in syslog_lines if "handshake fallback" in line]
     assert logged
     assert "192.0.2.10" in logged[0]

@@ -159,7 +159,9 @@ def test_refused_url_does_no_other_work(env, monkeypatch):
         assert response.status_code == 403, response.get_json()
         body = response.get_json()
         assert body["error"] == "domain_not_allowed"
-        assert apex in body["message"]
+        shown = apex[:-1] if apex.endswith(".") else apex
+        assert shown in body["message"]
+        assert f"{shown}." not in body["message"]
         assert "allow-domains" in body["message"]
         assert "child" in body["message"]
     external = env.client.post(
@@ -238,7 +240,8 @@ def test_admit_refuses_before_catalog_or_database():
         )
     assert caught.value.status == 403
     assert caught.value.error == "domain_not_allowed"
-    assert "notisthisyou.me." in caught.value.message
+    assert caught.value.message == (
+        "notisthisyou.me is not a child of a domain listed in allow-domains")
 
 
 def test_empty_list_still_installs_any_apex(tmp_path, monkeypatch):
