@@ -442,7 +442,7 @@ paths:
         | --- | --- | --- |
         | 400 | `bad_request` | Content type, JSON, document shape, or the catalog zone name. |
         | 403 | `domain_not_allowed` | URL apex is outside `allow-domains`. |
-        | 403 | `parent_ns_incomplete` | Parent NS set is missing a `service_ns` name. Skipped when the child NS was read from the answer section and either the parent zone's own NS overlaps `service_ns` or the zone is already in the catalog. |
+        | 403 | `parent_ns_incomplete` | Parent NS set is missing a `service_ns` name. Skipped only when the child NS answer has AA set, the NS RRset is in the answer section with an RRSIG signed by the child apex, and that RRSIG validates under a child DNSKEY that matches the parent DS. A missing or invalid signature is not an error by itself. |
         | 403 | `parent_ds_missing` | Parent has no DS, or a proved NXDOMAIN. |
         | 403 | `parent_ds_mismatch` | No parent DS matches a KSK in the zone. |
         | 403 | `parent_chain_invalid` | The walk could not authenticate the chain. |
@@ -465,7 +465,7 @@ paths:
         | 422 | `rrsig_window` | RRSIG inception, expiry, or lifetime is outside policy. Lifetime is at most 30 days. Remaining validity may be zero. |
         | 422 | `apex_ns_incomplete` | Apex NS is missing or does not contain every `service_ns`. |
         | 422 | `glue_missing` | An in-bailiwick NS name has no A or AAAA. Checked before any parent query. |
-        | 422 | `ns_set_mismatch` | Parent NS set and apex NS set differ, other than a missing service nameserver. Skipped under the same answer-section condition as `parent_ns_incomplete`. |
+        | 422 | `ns_set_mismatch` | Parent NS set and apex NS set differ, other than a missing service nameserver. Skipped under the same co-hosting proof as `parent_ns_incomplete`. |
         | 422 | `zone_validation_failed` | A signature did not verify, or DNSKEY is not signed by a DS-matched KSK. |
         | 429 | `rate_limited` | One of the limits above. |
         | 503 | `parent_lookup_unavailable` | Resolver or parent nameservers did not answer. |
