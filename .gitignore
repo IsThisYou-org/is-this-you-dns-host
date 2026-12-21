@@ -34,3 +34,5 @@ deploy/easy-nginx/pems/*.pem
 *.swp
 .DS_Store
 build.txt
+bin/dig
+*.o
